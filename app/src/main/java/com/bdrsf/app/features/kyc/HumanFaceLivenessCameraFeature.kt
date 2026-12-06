@@ -67,7 +67,6 @@ import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
 import kotlin.math.abs
@@ -388,7 +387,6 @@ class HumanFaceLivenessCameraFeature(
             cameraExecutor = createExecutor()
         }
         detectorLock.withLock {
-            // পুরোনো pending shutdown বাতিল না করে নতুন/সক্রিয় detector নিশ্চিত করা হয়
             getOrCreateActiveDetectorLocked()
         }
     }
@@ -661,10 +659,6 @@ class HumanFaceLivenessCameraFeature(
         }, ContextCompat.getMainExecutor(activity))
     }
 
-    /**
-     * ML Kit inference শুরু করার আগেই active operation register করে এবং
-     * প্রকৃত Task-এর completion listener-এ release করে।
-     */
     private fun <T> runRegisteredMlKitTask(
         state: DetectorLifecycleState,
         taskFactory: (FaceDetector) -> Task<T>
@@ -723,18 +717,9 @@ class HumanFaceLivenessCameraFeature(
             }
         }
 
-        return try {
-            taskDone.get().getOrThrow()
-        } catch (e: Exception) {
-            throw e
-        }
+        return taskDone.get().getOrThrow()
     }
 
-    /**
-     * Detector-এর asynchronous কাজগুলো ধারাবাহিকভাবে (serialized) চালায়।
-     * prevFuture শেষ হতে timeout হলে বর্তমান কাজ fail-closed হিসেবে Result.failure ফেরত দেয়,
-     * কিন্তু myFuture সর্বদা prevFuture-এর প্রকৃত সমাপ্তির পরেই complete হয়—deadlock এড়াতে।
-     */
     private fun <T> runSerializedDetectorTask(
         block: (DetectorLifecycleState) -> T
     ): Result<T> {
@@ -756,8 +741,11 @@ class HumanFaceLivenessCameraFeature(
             if (prevFuture.isDone) {
                 myFuture.complete(Unit)
             } else {
-                prevFuture.whenComplete { _, _ -> myFuture.complete(Unit) }
+                prevFuture.whenComplete { _, _ ->
+                    myFuture.complete(Unit)
+                }
             }
+            Unit
         }
 
         return try {
@@ -1996,7 +1984,6 @@ class HumanFaceLivenessCameraFeature(
             try {
                 future.get(DETECTOR_SHUTDOWN_DRAIN_MS, TimeUnit.MILLISECONDS)
             } catch (_: Exception) {
-                // ML Kit inference শেষ না হলে বন্ধ করা হবে না; activeMlKitTaskCount শূন্য হলে close হবে
             }
         }
     }
