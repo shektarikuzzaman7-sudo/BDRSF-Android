@@ -1,3 +1,4 @@
+// File: app/src/main/java/com/bdrsf/app/navigation/NavigationFeature.kt
 package com.bdrsf.app.navigation
 
 import android.app.Activity
@@ -12,15 +13,18 @@ import android.webkit.WebViewClient
 import android.widget.Toast
 import com.bdrsf.app.config.AppSecurityConfig
 import java.net.URISyntaxException
+import java.util.Locale
 
 /**
- * ওয়েবভিউ রিডাইরেকশন, পেমেন্ট গেটওয়ে স্কিম (bKash/Nagad/Rocket), 
+ * ওয়েবভিউ রিডাইরেকশন, পেমেন্ট গেটওয়ে স্কিম (bKash/Nagad/Rocket),
  * বাহ্যিক ইন্টেন্ট (WhatsApp, Tel, Mailto) এবং ডোমেন ফিল্টারিং হ্যান্ডলার।
  */
 class NavigationFeature(
     private val activity: Activity,
     private val onPageFinishedCallback: () -> Unit
 ) : WebViewClient() {
+
+    private fun isActivityAlive(): Boolean = !activity.isFinishing && !activity.isDestroyed
 
     override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
         val url = request?.url?.toString() ?: return false
@@ -29,25 +33,27 @@ class NavigationFeature(
 
     @Suppress("DEPRECATION")
     override fun shouldOverrideUrlLoading(view: WebView?, url: String?): Boolean {
-        if (url == null) return false
+        if (url.isNullOrBlank()) return false
         return handleUrlNavigation(view, url)
     }
 
     private fun handleUrlNavigation(view: WebView?, url: String): Boolean {
+        if (!isActivityAlive()) return true
+
         val uri = try {
-            Uri.parse(url)
+            Uri.parse(url.trim())
         } catch (_: Exception) {
             return false
         }
 
-        val scheme = uri.scheme?.lowercase() ?: ""
+        val scheme = uri.scheme?.lowercase(Locale.ROOT)?.trim().orEmpty()
 
         // ১. অনুমোদিত ইন্টারনাল ডোমেন হলে ওয়েবভিউতেই পেজ লোড হবে
         if (AppSecurityConfig.isWhitelistedUrl(url)) {
             return false
         }
 
-        // ২. অনুমোদিত পেমেন্ট গেটওয়ে ডোমেন (SSLCommerz, bKash Web, Nagad Web) হলে ওয়েবভিউতে চলবে
+        // ২. অনুমোদিত পেমেন্ট গেটওয়ে ডোমেইন হলে ওয়েবভিউতে চলবে
         if (AppSecurityConfig.isAllowedPaymentGateway(url)) {
             return false
         }
@@ -56,29 +62,30 @@ class NavigationFeature(
         if (scheme == "intent") {
             return try {
                 val intent = Intent.parseUri(url, Intent.URI_INTENT_SCHEME)
-                if (intent != null) {
-                    val packageManager = activity.packageManager
-                    val info = packageManager.resolveActivity(intent, 0)
-                    if (info != null) {
-                        activity.startActivity(intent)
+                val packageManager = activity.packageManager
+                val resolved = packageManager.resolveActivity(intent, 0)
+                if (resolved != null) {
+                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    activity.startActivity(intent)
+                } else {
+                    val fallbackUrl = intent.getStringExtra("browser_fallback_url")?.trim()
+                    if (!fallbackUrl.isNullOrBlank() &&
+                        (AppSecurityConfig.isWhitelistedUrl(fallbackUrl) ||
+                            AppSecurityConfig.isAllowedPaymentGateway(fallbackUrl))
+                    ) {
+                        view?.loadUrl(fallbackUrl)
                     } else {
-                        // যদি ফোনে অ্যাপ না থাকে তবে ফলব্যাক ব্রাউজার URL খুলবে
-                        val fallbackUrl = intent.getStringExtra("browser_fallback_url")
-                        if (!fallbackUrl.isNullOrBlank()) {
-                            view?.loadUrl(fallbackUrl)
-                        } else {
-                            val pkg = intent.`package`
-                            if (!pkg.isNullOrBlank()) {
-                                openPlayStore(pkg)
-                            }
+                        val pkg = intent.`package`?.trim()
+                        if (!pkg.isNullOrBlank()) {
+                            openPlayStore(pkg)
                         }
                     }
-                    true
-                } else false
-            } catch (e: URISyntaxException) {
-                false
-            } catch (e: Exception) {
-                false
+                }
+                true
+            } catch (_: URISyntaxException) {
+                true
+            } catch (_: Exception) {
+                true
             }
         }
 
@@ -90,37 +97,49 @@ class NavigationFeature(
                 }
                 activity.startActivity(externalIntent)
                 true
-            } catch (e: ActivityNotFoundException) {
+            } catch (_: ActivityNotFoundException) {
                 Toast.makeText(activity, "অ্যাপটি আপনার ডিভাইসে ইনস্টল করা নেই", Toast.LENGTH_SHORT).show()
                 true
-            } catch (e: Exception) {
+            } catch (_: Exception) {
                 true
             }
         }
 
-        // ৫. বাইরের কোনো থার্ড-পার্টি সাধারণ ওয়েব লিঙ্ক হলে বাহ্যিক সিস্টেমে (যেমন Chrome) ওপেন হবে
-        return try {
-            val browserIntent = Intent(Intent.ACTION_VIEW, uri).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        // ৫. বাইরের সাধারণ http/https ওয়েব লিঙ্ক হলে বাহ্যিক সিস্টেমে ওপেন হবে
+        if (scheme == "http" || scheme == "https") {
+            return try {
+                val browserIntent = Intent(Intent.ACTION_VIEW, uri).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                activity.startActivity(browserIntent)
+                true
+            } catch (_: Exception) {
+                true
             }
-            activity.startActivity(browserIntent)
-            true
-        } catch (_: Exception) {
-            false
         }
+
+        return true
     }
 
     private fun openPlayStore(packageName: String) {
+        if (!isActivityAlive() || packageName.isBlank()) return
         try {
             val marketIntent = Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=$packageName")).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             activity.startActivity(marketIntent)
         } catch (_: ActivityNotFoundException) {
-            val webIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://play.google.com/store/apps/details?id=$packageName")).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            try {
+                val webIntent = Intent(
+                    Intent.ACTION_VIEW,
+                    Uri.parse("https://play.google.com/store/apps/details?id=$packageName")
+                ).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                activity.startActivity(webIntent)
+            } catch (_: Exception) {
             }
-            activity.startActivity(webIntent)
+        } catch (_: Exception) {
         }
     }
 
@@ -130,13 +149,12 @@ class NavigationFeature(
 
     override fun onPageFinished(view: WebView?, url: String?) {
         super.onPageFinished(view, url)
-        onPageFinishedCallback()
+        if (isActivityAlive()) {
+            onPageFinishedCallback()
+        }
     }
 
     override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
         super.onReceivedError(view, request, error)
-        if (request?.isForMainFrame == true) {
-            // মূল ফ্রেম লোড হতে ব্যর্থ হলে ইউজারকে নোটিফাই করা
-        }
     }
 }
