@@ -30,52 +30,52 @@ object AppSecurityConfig {
         "intent"
     )
 
-    fun isWhitelistedUrl(url: String?): Boolean {
-        if (url.isNullOrBlank()) return false
+    private fun parseHttpsUri(url: String?): Uri? {
+        if (url.isNullOrBlank()) return null
         val uri: Uri = try {
-            Uri.parse(url)
+            Uri.parse(url.trim())
         } catch (_: Exception) {
-            return false
+            return null
         }
 
-        val host: String = uri.host?.lowercase(Locale.ROOT) ?: return false
-        val scheme: String = uri.scheme?.lowercase(Locale.ROOT) ?: return false
+        val scheme: String = uri.scheme?.lowercase(Locale.ROOT)?.trim().orEmpty()
+        if (scheme != "https") return null
 
-        // শুধু নিরাপদ HTTPS ট্রাফিক অনুমোদিত
-        if (scheme != "https") return false
+        val host: String = uri.host?.lowercase(Locale.ROOT)?.trim()?.trimEnd('.').orEmpty()
+        if (host.isEmpty()) return null
 
-        return WHITELISTED_DOMAINS.any { allowedDomain ->
-            host == allowedDomain || host.endsWith(".$allowedDomain")
+        return uri
+    }
+
+    private fun matchesDomainOrSubdomain(host: String, allowedDomains: Set<String>): Boolean {
+        val cleanHost = host.lowercase(Locale.ROOT).trim().trimEnd('.')
+        return allowedDomains.any { domain ->
+            val cleanDomain = domain.lowercase(Locale.ROOT).trim().trimEnd('.')
+            cleanHost == cleanDomain || cleanHost.endsWith(".$cleanDomain")
         }
     }
 
+    fun isWhitelistedUrl(url: String?): Boolean {
+        val uri = parseHttpsUri(url) ?: return false
+        val host = uri.host.orEmpty()
+        return matchesDomainOrSubdomain(host, WHITELISTED_DOMAINS)
+    }
+
     fun isAllowedPaymentGateway(url: String?): Boolean {
-        if (url.isNullOrBlank()) return false
-        val uri: Uri = try {
-            Uri.parse(url)
-        } catch (_: Exception) {
-            return false
-        }
-
-        val host: String = uri.host?.lowercase(Locale.ROOT) ?: return false
-        val scheme: String = uri.scheme?.lowercase(Locale.ROOT) ?: return false
-
-        if (scheme != "https") return false
-
-        return ALLOWED_PAYMENT_DOMAINS.any { paymentDomain ->
-            host == paymentDomain || host.endsWith(".$paymentDomain")
-        }
+        val uri = parseHttpsUri(url) ?: return false
+        val host = uri.host.orEmpty()
+        return matchesDomainOrSubdomain(host, ALLOWED_PAYMENT_DOMAINS)
     }
 
     fun isAllowedExternalScheme(url: String?): Boolean {
         if (url.isNullOrBlank()) return false
         val uri: Uri = try {
-            Uri.parse(url)
+            Uri.parse(url.trim())
         } catch (_: Exception) {
             return false
         }
 
-        val scheme: String = uri.scheme?.lowercase(Locale.ROOT) ?: return false
-        return ALLOWED_EXTERNAL_SCHEMES.contains(scheme)
+        val scheme: String = uri.scheme?.lowercase(Locale.ROOT)?.trim().orEmpty()
+        return scheme.isNotEmpty() && ALLOWED_EXTERNAL_SCHEMES.contains(scheme)
     }
 }
