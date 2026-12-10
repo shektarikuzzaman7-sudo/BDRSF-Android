@@ -10,7 +10,6 @@ import org.json.JSONObject
 
 /**
  * BDRSF ওয়ালেট সম্পূর্ণ স্বাধীন ডিকোডার ও স্ক্যানার।
- * ওয়ালেটের প্লেইন নম্বর, JSON, Deep-Link এবং সার্ভার-সাইড AES-256 এনক্রিপ্টেড BDRSF-QR টোকেন শনাক্ত করে।
  */
 class WalletQrScannerFeature(
     activity: Activity,
@@ -60,7 +59,6 @@ class WalletQrScannerFeature(
             )
         }
 
-        // ১. সার্ভার-সাইনড ও AES-256-GCM এনক্রিপ্টেড BDRSF-QR টোকেন শনাক্তকরণ
         if (trimmed.startsWith("BDRSF-QR:", ignoreCase = false)) {
             val tokenBody = trimmed.substringAfter("BDRSF-QR:").trim()
             if (tokenBody.length < 40 || tokenBody.contains(" ")) {
@@ -116,7 +114,12 @@ class WalletQrScannerFeature(
             } catch (_: Exception) {
                 return QrDecodeResult(isValid = false, errorMessage = "অকার্যকর BDRSF QR ফরম্যাট।", isProviderMatch = false)
             }
-        } else if (lower.startsWith("bdrsf://") || lower.startsWith("https://bdrsf.com") || lower.startsWith("https://www.bdrsf.com") || lower.startsWith("https://bdrfs.com")) {
+        } else if (
+            lower.startsWith("bdrsf://") ||
+            lower.startsWith("https://bdrsf.com") ||
+            lower.startsWith("https://www.bdrsf.com") ||
+            lower.startsWith("https://bdrfs.com")
+        ) {
             try {
                 val uri = Uri.parse(trimmed)
                 accountNumber = uri.getQueryParameter("account")
@@ -128,14 +131,15 @@ class WalletQrScannerFeature(
                 ownerName = uri.getQueryParameter("name") ?: ""
                 storeName = uri.getQueryParameter("store") ?: ""
                 amount = uri.getQueryParameter("amount") ?: ""
-            } catch (_: Exception) {}
+            } catch (_: Exception) {
+            }
         } else if (trimmed.startsWith("BDRSF:", ignoreCase = true)) {
             val parts = trimmed.split(":")
             if (parts.size >= 3) {
                 accountRole = parts[1].trim().lowercase()
                 accountNumber = QrScannerFeature.extractBdMobile(parts[2]).ifBlank { parts[2].trim() }
-                ownerName = parts.getOrNull(3)?.trim() ?: ""
-                storeName = parts.getOrNull(4)?.trim() ?: ""
+                ownerName = parts.getOrNull(3)?.trim().orEmpty()
+                storeName = parts.getOrNull(4)?.trim().orEmpty()
             } else {
                 accountNumber = QrScannerFeature.extractBdMobile(trimmed).ifBlank { trimmed }
             }
