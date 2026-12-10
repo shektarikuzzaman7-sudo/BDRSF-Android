@@ -1924,7 +1924,7 @@ class HumanFaceLivenessCameraFeature(
             unbindOwnUseCases(provider)
         }
 
-        val applyUiCleanup = {
+        val applyUiCleanup: () -> Unit = {
             hudToStop?.stopAnimation()
             overlayToRemove?.let { view ->
                 try {
@@ -1932,6 +1932,7 @@ class HumanFaceLivenessCameraFeature(
                 } catch (_: Exception) {
                 }
             }
+            Unit
         }
 
         if (Looper.myLooper() == Looper.getMainLooper()) {
