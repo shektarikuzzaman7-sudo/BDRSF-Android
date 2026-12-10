@@ -3,6 +3,7 @@ package com.bdrsf.app.config
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.webkit.CookieManager
@@ -17,6 +18,10 @@ object WebAppConfig {
     const val BASE_URL: String = "https://bdrsf.com"
     const val APP_USER_AGENT_TAG: String = "BDRSF-Android-NativeClient/1.0"
     const val JS_BRIDGE_NAME: String = "AndroidBridge"
+
+    private const val CACHE_RESET_DELAY_MS = 3000L
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var cacheModeResetRunnable: Runnable? = null
 
     @SuppressLint("SetJavaScriptEnabled")
     fun applyDefaultSettings(context: Context, webView: WebView) {
@@ -43,9 +48,13 @@ object WebAppConfig {
         settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
 
         // কাস্টম অ্যাপ ইউজার-এজেন্ট যুক্ত করা
-        val defaultUserAgent: String = settings.userAgentString ?: ""
+        val defaultUserAgent: String = settings.userAgentString.orEmpty()
         if (!defaultUserAgent.contains(APP_USER_AGENT_TAG)) {
-            settings.userAgentString = "$defaultUserAgent $APP_USER_AGENT_TAG"
+            settings.userAgentString = if (defaultUserAgent.isBlank()) {
+                APP_USER_AGENT_TAG
+            } else {
+                "$defaultUserAgent $APP_USER_AGENT_TAG"
+            }
         }
 
         // স্থায়ী কুকি পলিসি কনফিগারেশন
@@ -56,10 +65,13 @@ object WebAppConfig {
      * অ্যাপ কেটে দেওয়ার পরেও যাতে লগইন সেশন না হারায় সেজন্য পারসিস্টেন্ট কুকি চালু করা
      */
     private fun setupPersistentCookies(webView: WebView) {
-        val cookieManager: CookieManager = CookieManager.getInstance()
-        cookieManager.setAcceptCookie(true)
-        cookieManager.setAcceptThirdPartyCookies(webView, true)
-        cookieManager.flush()
+        try {
+            val cookieManager: CookieManager = CookieManager.getInstance()
+            cookieManager.setAcceptCookie(true)
+            cookieManager.setAcceptThirdPartyCookies(webView, true)
+            cookieManager.flush()
+        } catch (_: Exception) {
+        }
     }
 
     /**
@@ -69,28 +81,34 @@ object WebAppConfig {
         try {
             val cookieManager: CookieManager = CookieManager.getInstance()
             cookieManager.flush()
-        } catch (_: Exception) {}
+        } catch (_: Exception) {
+        }
     }
 
     /**
-     * লগইন সেশন বা কুকি নষ্ট না করে শুধুমাত্র ওয়েবসাইটের ক্যাশ (CSS, JS, HTML) 
+     * লগইন সেশন বা কুকি নষ্ট না করে শুধুমাত্র ওয়েবসাইটের ক্যাশ (CSS, JS, HTML)
      * মেমোরি থেকে সম্পূর্ণ ডিলিট করে নো-ক্যাশ মোডে নতুন আপডেট লোড করে।
      */
     fun forceRefreshWithCacheBypass(webView: WebView) {
         try {
-            // কুকি সুরক্ষিত রেখে শুধুমাত্র রিসোর্স ক্যাশ ক্লিয়ার করা
             webView.clearCache(true)
-
-            // সাময়িকভাবে ক্যাশ বাইপাস মোড চালু করা
             webView.settings.cacheMode = WebSettings.LOAD_NO_CACHE
             webView.reload()
 
-            // রিফ্রেশ সফল হলে পুনরায় ডিফল্ট মোডে ফিরে যাওয়া
-            Handler(Looper.getMainLooper()).postDelayed({
-                webView.settings.cacheMode = WebSettings.LOAD_DEFAULT
-            }, 3000)
+            cacheModeResetRunnable?.let { mainHandler.removeCallbacks(it) }
+            val resetTask = Runnable {
+                try {
+                    webView.settings.cacheMode = WebSettings.LOAD_DEFAULT
+                } catch (_: Exception) {
+                }
+            }
+            cacheModeResetRunnable = resetTask
+            mainHandler.postDelayed(resetTask, CACHE_RESET_DELAY_MS)
         } catch (_: Exception) {
-            webView.reload()
+            try {
+                webView.reload()
+            } catch (_: Exception) {
+            }
         }
     }
 
@@ -100,9 +118,16 @@ object WebAppConfig {
     fun isHomeOrDashboard(url: String?): Boolean {
         if (url.isNullOrBlank()) return true
         val cleanUrl = url.trimEnd('/')
-        return cleanUrl == BASE_URL ||
-               cleanUrl == "$BASE_URL/index.php" ||
-               cleanUrl.contains("page=dashboard") ||
-               cleanUrl == "$BASE_URL/"
+        val baseClean = BASE_URL.trimEnd('/')
+        if (cleanUrl == baseClean || cleanUrl == "$baseClean/index.php") {
+            return true
+        }
+        return try {
+            val uri = Uri.parse(url)
+            val page = uri.getQueryParameter("page")
+            page == "dashboard" || page == "home"
+        } catch (_: Exception) {
+            false
+        }
     }
 }
