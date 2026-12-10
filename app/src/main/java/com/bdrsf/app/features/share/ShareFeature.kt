@@ -22,7 +22,7 @@ import java.io.FileOutputStream
 class ShareFeature(private val activity: Activity) {
 
     fun handleBridgeShare(payload: JSONObject, callback: String?, bridge: AndroidBridge) {
-        val title = payload.optString("title", "BDRSF").trim()
+        val title = payload.optString("title", "BDRSF").trim().ifBlank { "BDRSF" }
         val text = payload.optString("text", "").trim()
         val url = payload.optString("url", "").trim()
         val imageBase64 = payload.optString("imageBase64", payload.optString("base64", "")).trim()
@@ -88,6 +88,14 @@ class ShareFeature(private val activity: Activity) {
                 dataUrl
             }.replace("\\s".toRegex(), "")
 
+            if (cleanBase64.isEmpty()) {
+                bridge.sendResponseToWeb(
+                    BridgeResponse(action = Actions.SHARE_CONTENT, status = Status.ERROR, message = "ইমেজ ডাটা খালি"),
+                    callback
+                )
+                return
+            }
+
             val decodedBytes = Base64.decode(cleanBase64, Base64.DEFAULT)
             if (decodedBytes.isEmpty()) {
                 bridge.sendResponseToWeb(
@@ -107,10 +115,19 @@ class ShareFeature(private val activity: Activity) {
                 }
             }
 
-            val safeFileName = if (fileName.endsWith(".png", ignoreCase = true) || fileName.endsWith(".jpg", ignoreCase = true)) {
-                fileName
+            val cleanBaseName = File(fileName).name
+                .replace(Regex("[\\\\/:*?\"<>|]"), "_")
+                .trim()
+                .ifBlank { "BDRSF_QR_${System.currentTimeMillis()}" }
+
+            val safeFileName = if (
+                cleanBaseName.endsWith(".png", ignoreCase = true) ||
+                cleanBaseName.endsWith(".jpg", ignoreCase = true) ||
+                cleanBaseName.endsWith(".jpeg", ignoreCase = true)
+            ) {
+                cleanBaseName
             } else {
-                "$fileName.png"
+                "$cleanBaseName.png"
             }
 
             val tempImageFile = File(shareCacheDir, safeFileName)
@@ -125,8 +142,9 @@ class ShareFeature(private val activity: Activity) {
                 tempImageFile
             )
 
+            val resolvedMime = mimeType.ifBlank { "image/png" }
             val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                type = mimeType.ifBlank { "image/png" }
+                type = resolvedMime
                 putExtra(Intent.EXTRA_STREAM, contentUri)
                 putExtra(Intent.EXTRA_SUBJECT, title)
                 if (text.isNotBlank()) {
