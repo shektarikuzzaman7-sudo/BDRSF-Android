@@ -42,9 +42,14 @@ class AndroidBridge(
         fun onCustomActionRequested(action: String, payload: JSONObject, callback: String?)
     }
 
+    private fun isActivityAlive(): Boolean {
+        return !activity.isFinishing && !activity.isDestroyed
+    }
+
     @JavascriptInterface
     fun executeFeature(actionName: String?, payloadJson: String?, callbackName: String?) {
-        if (actionName.isNullOrBlank()) return
+        val cleanAction = actionName?.trim().orEmpty()
+        if (cleanAction.isEmpty()) return
 
         val payload = try {
             if (!payloadJson.isNullOrBlank()) JSONObject(payloadJson) else JSONObject()
@@ -55,7 +60,9 @@ class AndroidBridge(
         val cb = callbackName?.trim()
 
         mainHandler.post {
-            when (actionName.trim()) {
+            if (!isActivityAlive()) return@post
+
+            when (cleanAction) {
                 Actions.SCAN_QR -> actionHandler.onScanQrRequested(payload, cb)
                 Actions.PICK_GALLERY_QR -> actionHandler.onPickGalleryQrRequested(payload, cb)
                 Actions.START_KYC -> actionHandler.onStartKycRequested(payload, cb)
@@ -83,10 +90,7 @@ class AndroidBridge(
                     val type = payload.optString("type", "light")
                     actionHandler.onTriggerHapticRequested(type)
                 }
-                "SCAN_SCREENSHOT_OCR" -> {
-                    actionHandler.onCustomActionRequested("SCAN_SCREENSHOT_OCR", payload, cb)
-                }
-                else -> actionHandler.onCustomActionRequested(actionName.trim(), payload, cb)
+                else -> actionHandler.onCustomActionRequested(cleanAction, payload, cb)
             }
         }
     }
@@ -118,7 +122,8 @@ class AndroidBridge(
                 activity.applicationContext,
                 unreadCount.coerceAtLeast(0)
             )
-        } catch (_: Exception) {}
+        } catch (_: Exception) {
+        }
     }
 
     @JavascriptInterface
@@ -234,7 +239,14 @@ class AndroidBridge(
             JSONObject().apply {
                 put("packageName", activity.packageName)
                 put("versionName", pInfo.versionName ?: "1.0.0")
-                put("versionCode", if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) pInfo.longVersionCode else pInfo.versionCode.toLong())
+                put(
+                    "versionCode",
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        pInfo.longVersionCode
+                    } else {
+                        pInfo.versionCode.toLong()
+                    }
+                )
                 put("osVersion", Build.VERSION.RELEASE)
                 put("sdkVersion", Build.VERSION.SDK_INT)
                 put("deviceModel", "${Build.MANUFACTURER} ${Build.MODEL}")
@@ -267,7 +279,9 @@ class AndroidBridge(
     }
 
     fun evaluateJavascript(script: String) {
+        if (!isActivityAlive()) return
         activity.runOnUiThread {
+            if (!isActivityAlive()) return@runOnUiThread
             try {
                 webView.evaluateJavascript(script, null)
             } catch (e: Exception) {
