@@ -18,6 +18,7 @@ import android.webkit.WebViewClient
 import android.widget.Toast
 import com.bdrsf.app.config.AppSecurityConfig
 import java.net.URISyntaxException
+import java.util.Locale
 
 /**
  * BDRSF নেটিভ ওয়েবভিউ ক্লায়েন্ট।
@@ -34,6 +35,8 @@ class NativeWebViewClient(
         private const val TAG = "NativeWebViewClient"
     }
 
+    private fun isActivityAlive(): Boolean = !activity.isFinishing && !activity.isDestroyed
+
     override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
         val url = request?.url?.toString() ?: return false
         return handleCustomUrlRouting(view, url)
@@ -49,21 +52,23 @@ class NativeWebViewClient(
      * সার্বজনীন URL রাউটিং এবং স্কিম হ্যান্ডলার
      */
     private fun handleCustomUrlRouting(view: WebView?, url: String): Boolean {
+        if (!isActivityAlive()) return true
+
         val uri = try {
-            Uri.parse(url)
+            Uri.parse(url.trim())
         } catch (e: Exception) {
             Log.e(TAG, "Malformed URL: $url", e)
             return false
         }
 
-        val scheme = uri.scheme?.lowercase() ?: ""
+        val scheme = uri.scheme?.lowercase(Locale.ROOT)?.trim().orEmpty()
 
         // ১. অনুমোদিত ইন্টারনাল ডোমেন হলে ওয়েবভিউতেই পেজ লোড হবে
         if (AppSecurityConfig.isWhitelistedUrl(url)) {
             return false
         }
 
-        // ২. অনুমোদিত পেমেন্ট গেটওয়ে ডোমেন (bKash, Nagad, SSLCommerz Web) হলে ওয়েবভিউতে চলবে
+        // ২. অনুমোদিত পেমেন্ট গেটওয়ে ডোমেইন (bKash, Nagad, SSLCommerz Web) হলে ওয়েবভিউতে চলবে
         if (AppSecurityConfig.isAllowedPaymentGateway(url)) {
             return false
         }
@@ -72,33 +77,33 @@ class NativeWebViewClient(
         if (scheme == "intent") {
             return try {
                 val intent = Intent.parseUri(url, Intent.URI_INTENT_SCHEME)
-                if (intent != null) {
-                    val packageManager = activity.packageManager
-                    val resolveInfo = packageManager.resolveActivity(intent, 0)
+                val packageManager = activity.packageManager
+                val resolveInfo = packageManager.resolveActivity(intent, 0)
 
-                    if (resolveInfo != null) {
-                        activity.startActivity(intent)
+                if (resolveInfo != null) {
+                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    activity.startActivity(intent)
+                } else {
+                    val fallbackUrl = intent.getStringExtra("browser_fallback_url")?.trim()
+                    if (!fallbackUrl.isNullOrBlank() &&
+                        (AppSecurityConfig.isWhitelistedUrl(fallbackUrl) ||
+                            AppSecurityConfig.isAllowedPaymentGateway(fallbackUrl))
+                    ) {
+                        view?.loadUrl(fallbackUrl)
                     } else {
-                        val fallbackUrl = intent.getStringExtra("browser_fallback_url")
-                        if (!fallbackUrl.isNullOrBlank()) {
-                            view?.loadUrl(fallbackUrl)
-                        } else {
-                            val appPackage = intent.`package`
-                            if (!appPackage.isNullOrBlank()) {
-                                openGooglePlayStore(appPackage)
-                            }
+                        val appPackage = intent.`package`?.trim()
+                        if (!appPackage.isNullOrBlank()) {
+                            openGooglePlayStore(appPackage)
                         }
                     }
-                    true
-                } else {
-                    false
                 }
+                true
             } catch (e: URISyntaxException) {
                 Log.e(TAG, "Intent URI syntax error: $url", e)
-                false
+                true
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to resolve intent scheme", e)
-                false
+                true
             }
         }
 
@@ -110,7 +115,7 @@ class NativeWebViewClient(
                 }
                 activity.startActivity(externalIntent)
                 true
-            } catch (e: ActivityNotFoundException) {
+            } catch (_: ActivityNotFoundException) {
                 Toast.makeText(activity, "অ্যাপটি আপনার ডিভাইসে ইনস্টল করা নেই", Toast.LENGTH_SHORT).show()
                 true
             } catch (e: Exception) {
@@ -119,57 +124,70 @@ class NativeWebViewClient(
             }
         }
 
-        // ৫. বাইরের কোনো সাধারণ ওয়েব লিঙ্ক হলে বাহ্যিক ব্রাউজারে ওপেন হবে
-        return try {
-            val browserIntent = Intent(Intent.ACTION_VIEW, uri).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        // ৫. বাইরের সাধারণ http/https ওয়েব লিঙ্ক হলে বাহ্যিক ব্রাউজারে ওপেন হবে
+        if (scheme == "http" || scheme == "https") {
+            return try {
+                val browserIntent = Intent(Intent.ACTION_VIEW, uri).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                activity.startActivity(browserIntent)
+                true
+            } catch (e: Exception) {
+                Log.e(TAG, "Could not open browser for URL: $url", e)
+                true
             }
-            activity.startActivity(browserIntent)
-            true
-        } catch (e: Exception) {
-            Log.e(TAG, "Could not open browser for URL: $url", e)
-            false
         }
+
+        return true
     }
 
     private fun openGooglePlayStore(packageName: String) {
+        if (!isActivityAlive() || packageName.isBlank()) return
         try {
             val playIntent = Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=$packageName")).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             activity.startActivity(playIntent)
         } catch (_: ActivityNotFoundException) {
-            val webIntent = Intent(
-                Intent.ACTION_VIEW,
-                Uri.parse("https://play.google.com/store/apps/details?id=$packageName")
-            ).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            try {
+                val webIntent = Intent(
+                    Intent.ACTION_VIEW,
+                    Uri.parse("https://play.google.com/store/apps/details?id=$packageName")
+                ).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                activity.startActivity(webIntent)
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to open Play Store web fallback for $packageName", e)
             }
-            activity.startActivity(webIntent)
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to open Play Store for $packageName", e)
         }
     }
 
     override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
         super.onPageStarted(view, url, favicon)
-        if (!url.isNullOrBlank() && url != "about:blank") {
+        if (isActivityAlive() && !url.isNullOrBlank() && url != "about:blank") {
             onPageStartedListener?.invoke()
         }
     }
 
     override fun onPageFinished(view: WebView?, url: String?) {
         super.onPageFinished(view, url)
-        onPageFinishedListener?.invoke()
+        if (isActivityAlive()) {
+            onPageFinishedListener?.invoke()
+        }
     }
 
     override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
         super.onReceivedError(view, request, error)
+        if (!isActivityAlive()) return
         if (request?.isForMainFrame == true) {
             val errorCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                 error?.errorCode ?: -1
             } else {
                 -1
             }
-            // র‍্যাপিড রিডাইরেক্ট বা বাতিল হওয়া রিকোয়েস্ট (-1 / ERR_ABORTED) এবং আনসাপোর্টেড স্কিম বাদে প্রকৃত এরর হ্যান্ডলিং
             if (errorCode == ERROR_UNSUPPORTED_SCHEME || errorCode == -1) return
 
             val errorDescription = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
@@ -186,18 +204,24 @@ class NativeWebViewClient(
     @Suppress("DEPRECATION")
     override fun onReceivedError(view: WebView?, errorCode: Int, description: String?, failingUrl: String?) {
         super.onReceivedError(view, errorCode, description, failingUrl)
+        if (!isActivityAlive()) return
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
             if (errorCode == -1) return
             val currentUrl = view?.url.orEmpty()
             if (failingUrl.isNullOrBlank() || failingUrl == currentUrl) {
                 Log.e(TAG, "Legacy Web Error: [$errorCode] $description on $failingUrl")
-                onErrorReceivedListener?.invoke(errorCode, description ?: "নেটওয়ার্ক সংযোগ ব্যর্থ হয়েছে", failingUrl.orEmpty())
+                onErrorReceivedListener?.invoke(
+                    errorCode,
+                    description ?: "নেটওয়ার্ক সংযোগ ব্যর্থ হয়েছে",
+                    failingUrl.orEmpty()
+                )
             }
         }
     }
 
     override fun onReceivedHttpError(view: WebView?, request: WebResourceRequest?, errorResponse: WebResourceResponse?) {
         super.onReceivedHttpError(view, request, errorResponse)
+        if (!isActivityAlive()) return
         if (request?.isForMainFrame == true) {
             val statusCode = errorResponse?.statusCode ?: 0
             Log.e(TAG, "HTTP Error: $statusCode on ${request.url}")
