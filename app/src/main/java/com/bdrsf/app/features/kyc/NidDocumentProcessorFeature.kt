@@ -21,10 +21,7 @@ import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
 /**
- * BDRSF NID ফ্রন্ট ও ব্যাক প্রসেসর:
- * - ডিজিটাল/স্মার্ট NID-এর স্পেসযুক্ত ১০ ডিজিট নম্বর (যেমন: 736 198 4136) এবং পুরাতন ১৩/১৭ ডিজিট নম্বর সঠিকভাবে বের করে।
- * - ব্যাক পার্টের বারকোড/MRZ ডিকোড হলে ফ্রন্ট পার্টের সাথে ক্রস-চেক করে মিলিয়ে নেয় (ভিন্ন কার্ড হলে ব্লক করে)।
- * - পুরাতন ল্যামিনেটেড কার্ডের ব্যাক পার্টে গ্লেয়ার থাকলে Gemini AI দ্বারা ফাইনাল ক্রস-চেক করে।
+ * BDRSF NID ফ্রন্ট ও ব্যাক প্রসেসর।
  */
 class NidDocumentProcessorFeature(
     private val activity: Activity,
@@ -63,6 +60,8 @@ class NidDocumentProcessorFeature(
     @Volatile
     private var destroyed = false
 
+    private fun isActivityAlive(): Boolean = !destroyed && !activity.isFinishing && !activity.isDestroyed
+
     fun clearCache() {
         cachedFrontNidNumber = ""
         cachedFrontNameEn = ""
@@ -74,7 +73,7 @@ class NidDocumentProcessorFeature(
     fun getCachedCroppedFace(): String = cachedCroppedFaceBase64
 
     fun openGalleryPicker(slot: String, callback: String?) {
-        if (destroyed) return
+        if (!isActivityAlive()) return
         pendingGallerySlot = if (slot.lowercase(Locale.ROOT).contains("back")) "nid_back" else "nid_front"
         pendingCallback = callback
 
@@ -96,7 +95,7 @@ class NidDocumentProcessorFeature(
         val callback = pendingCallback
         pendingCallback = null
 
-        if (destroyed) return true
+        if (!isActivityAlive()) return true
         if (resultCode != Activity.RESULT_OK) {
             bridge.sendResponseToWeb(
                 BridgeResponse(Actions.START_KYC, Status.CANCELLED, message = "NID gallery selection cancelled"),
@@ -120,14 +119,21 @@ class NidDocumentProcessorFeature(
     }
 
     fun processNidSlot(file: File, rawSlot: String, callback: String?) {
-        if (destroyed) return
         val slot = if (rawSlot.lowercase(Locale.ROOT).contains("back")) "nid_back" else "nid_front"
+        if (!isActivityAlive()) {
+            try {
+                if (file.exists()) file.delete()
+            } catch (_: Exception) {
+            }
+            return
+        }
         if (!file.exists() || file.length() <= 0L) {
             notifyError(slot, "ডকুমেন্টের ছবি পাওয়া যায়নি", callback)
             return
         }
 
         activity.runOnUiThread {
+            if (!isActivityAlive()) return@runOnUiThread
             webView.evaluateJavascript(
                 "if(window.onImageScanningStarted) { window.onImageScanningStarted(${JSONObject.quote(slot)}); }",
                 null
@@ -137,6 +143,7 @@ class NidDocumentProcessorFeature(
         bgExecutor.execute {
             var bitmap: Bitmap? = null
             try {
+                if (!isActivityAlive()) return@execute
                 KycImageUtils.fixExifOrientationInPlace(file)
                 bitmap = KycImageUtils.decodeSampledBitmap(file, 1800)
                 if (bitmap == null || bitmap.isRecycled) {
@@ -226,7 +233,7 @@ class NidDocumentProcessorFeature(
         }
 
         activity.runOnUiThread {
-            if (destroyed) return@runOnUiThread
+            if (!isActivityAlive()) return@runOnUiThread
             Toast.makeText(activity, "✔ এনআইডি ফ্রন্ট পার্ট যাচাই সম্পন্ন ($nidNumber)", Toast.LENGTH_SHORT).show()
 
             webView.evaluateJavascript(
@@ -268,7 +275,6 @@ class NidDocumentProcessorFeature(
 
         val backDigits = backRes.nidNumber.replace(Regex("\\D"), "")
 
-        // ব্যাক পার্ট থেকে NID/PIN বা নাম পাওয়া গেলে ফ্রন্ট পার্টের সাথে ক্রস-চেক করে মিলিয়ে নেওয়া
         if (backRes.hasDecodedBarcodeOrMrz && backDigits.length in listOf(10, 13, 17)) {
             val isOnlineSmartToOldPinBridge = (frontDigits.length == 10 && backDigits.length == 17) ||
                 (frontDigits.length == 17 && backDigits.length == 10)
@@ -322,7 +328,7 @@ class NidDocumentProcessorFeature(
         }
 
         activity.runOnUiThread {
-            if (destroyed) return@runOnUiThread
+            if (!isActivityAlive()) return@runOnUiThread
             Toast.makeText(activity, "✔ এনআইডি ব্যাক পার্ট যাচাই সম্পন্ন", Toast.LENGTH_SHORT).show()
 
             webView.evaluateJavascript(
@@ -360,24 +366,17 @@ class NidDocumentProcessorFeature(
         return fCore.intersect(bCore).isNotEmpty()
     }
 
-    /**
-     * ডিজিটাল/স্মার্ট NID-এর স্পেসযুক্ত ১০ ডিজিট (যেমন: 736 198 4136 বা 376 172 1632)
-     * এবং পুরাতন NID-এর ১৩/১৭ ডিজিট নম্বর নির্ভুলভাবে এক্সট্রাক্ট করে।
-     */
     private fun parseFrontEnglishFields(rawText: String): Map<String, String> {
         val lines = rawText.lines().map { it.trim() }.filter { it.isNotEmpty() }
         val upperText = rawText.uppercase(Locale.ROOT)
 
-        // ১) স্পেসসহ ১০ ডিজিট স্মার্ট/ডিজিটাল NID (যেমন: 736 198 4136 বা 376 172 1632)
         val spacedSmartNid = Regex("\\b([0-9]{3}\\s+[0-9]{3}\\s+[0-9]{4})\\b")
             .find(rawText)?.groupValues?.getOrNull(1)?.replace("\\s+".toRegex(), "")
 
-        // ২) NID No / ID NO লেবেলের পাশের যেকোনো স্পেসযুক্ত বা স্পেসবিহীন ১০/১৩/১৭ ডিজিট
         val labelNid = Regex("(?:NID\\s*NO|ID\\s*NO)[^0-9]{0,6}([0-9][0-9\\s]{8,20}[0-9])", RegexOption.IGNORE_CASE)
             .find(rawText)?.groupValues?.getOrNull(1)?.replace("\\s+".toRegex(), "")
             ?.takeIf { it.length in listOf(10, 13, 17) }
 
-        // ৩) স্পেসবিহীন ১০, ১৩ বা ১৭ ডিজিট
         val plainNid = Regex("\\b([0-9]{17}|[0-9]{13}|[0-9]{10})\\b")
             .find(rawText)?.groupValues?.getOrNull(1)
 
@@ -427,9 +426,9 @@ class NidDocumentProcessorFeature(
     }
 
     private fun notifyError(slot: String, message: String, callback: String?) {
-        if (destroyed) return
+        if (!isActivityAlive()) return
         activity.runOnUiThread {
-            if (destroyed) return@runOnUiThread
+            if (!isActivityAlive()) return@runOnUiThread
             Toast.makeText(activity, message, Toast.LENGTH_LONG).show()
             webView.evaluateJavascript(
                 "if(window.handleDocumentValidationFailed) { window.handleDocumentValidationFailed(${JSONObject.quote(slot)}, ${JSONObject.quote(message)}); }",
