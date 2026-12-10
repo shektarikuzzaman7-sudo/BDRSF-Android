@@ -32,6 +32,14 @@ class ContactPickerFeature(
         }
     }
 
+    private fun sanitizePhoneNumber(raw: String): String {
+        val stripped = raw.replace(Regex("[^0-9+]"), "")
+        if (stripped.isEmpty()) return ""
+        val hasLeadingPlus = stripped.startsWith("+")
+        val digitsOnly = stripped.replace("+", "")
+        return if (hasLeadingPlus && digitsOnly.isNotEmpty()) "+$digitsOnly" else digitsOnly
+    }
+
     fun handleActivityResult(requestCode: Int, resultCode: Int, data: Intent?): Boolean {
         if (requestCode != RC_PICK_CONTACT) return false
 
@@ -51,7 +59,7 @@ class ContactPickerFeature(
                     val numberIndex = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER)
                     if (numberIndex >= 0) {
                         val rawNumber = cursor.getString(numberIndex) ?: ""
-                        val sanitizedNumber = rawNumber.replace(Regex("[^0-9+]"), "")
+                        val sanitizedNumber = sanitizePhoneNumber(rawNumber)
                         if (sanitizedNumber.isNotBlank()) {
                             dispatchContactToWeb(cb, sanitizedNumber)
                         } else {
