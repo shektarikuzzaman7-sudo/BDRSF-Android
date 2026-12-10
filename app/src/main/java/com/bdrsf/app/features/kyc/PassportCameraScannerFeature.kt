@@ -49,9 +49,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * BDRSF ডেডিকেটেড পাসপোর্ট কাস্টম CameraX স্ক্যানার:
- * - পাসপোর্টের সম্পূর্ণ বায়ো-ডাটা পেজ ও MRZ জোন পরিষ্কারভাবে ফ্রেম করার জন্য আলাদা HUD।
- * - রিয়েল-টাইম MRZ (`P<`) + পাসপোর্ট টেক্সট + পোর্ট্রেট ফেস ডিটেক্ট হলেই সর্বোচ্চ রেজোলিউশনে ক্যাপচার।
+ * BDRSF ডেডিকেটেড পাসপোর্ট কাস্টম CameraX স্ক্যানার।
  */
 class PassportCameraScannerFeature(
     private val activity: Activity,
@@ -86,6 +84,8 @@ class PassportCameraScannerFeature(
     var isScanningActive: Boolean = false
         private set
 
+    private fun isActivityAlive(): Boolean = !destroyed && !activity.isFinishing && !activity.isDestroyed
+
     private val textRecognizer by lazy {
         TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
     }
@@ -100,7 +100,7 @@ class PassportCameraScannerFeature(
     }
 
     fun startScanner(callback: String?) {
-        if (destroyed) return
+        if (!isActivityAlive()) return
         if (ContextCompat.checkSelfPermission(activity, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
             ActivityCompat.requestPermissions(activity, arrayOf(Manifest.permission.CAMERA), RC_CAMERA)
             return
@@ -108,7 +108,7 @@ class PassportCameraScannerFeature(
         if (isScanningActive) return
 
         activity.runOnUiThread {
-            if (destroyed || isScanningActive) return@runOnUiThread
+            if (!isActivityAlive() || isScanningActive) return@runOnUiThread
             isScanningActive = true
             isCapturing.set(false)
             stableFrames = 0
@@ -206,9 +206,10 @@ class PassportCameraScannerFeature(
     }
 
     private fun bindCamera() {
+        if (!isActivityAlive()) return
         val future = ProcessCameraProvider.getInstance(activity)
         future.addListener({
-            if (destroyed || !isScanningActive) return@addListener
+            if (!isActivityAlive() || !isScanningActive) return@addListener
             try {
                 cameraProvider = future.get()
                 setupPipelines()
@@ -236,7 +237,7 @@ class PassportCameraScannerFeature(
             .build()
 
         analysis.setAnalyzer(cameraExecutor) { proxy ->
-            if (!isScanningActive || isCapturing.get() || destroyed) {
+            if (!isScanningActive || isCapturing.get() || !isActivityAlive()) {
                 proxy.close()
                 return@setAnalyzer
             }
@@ -252,7 +253,7 @@ class PassportCameraScannerFeature(
 
             Tasks.whenAllComplete(textTask, faceTask)
                 .addOnCompleteListener {
-                    if (isScanningActive && !isCapturing.get()) {
+                    if (isScanningActive && !isCapturing.get() && isActivityAlive()) {
                         val raw = if (textTask.isSuccessful) textTask.result.text.uppercase(Locale.ROOT) else ""
                         val hasPassportSignal = raw.contains("PASSPORT") || raw.contains("P<")
                         val hasFace = faceTask.isSuccessful && !faceTask.result.isNullOrEmpty()
@@ -281,6 +282,10 @@ class PassportCameraScannerFeature(
     }
 
     private fun takePassportPhoto() {
+        if (!isActivityAlive()) {
+            isCapturing.set(false)
+            return
+        }
         val capture = imageCapture ?: run {
             isCapturing.set(false)
             return
@@ -296,12 +301,25 @@ class PassportCameraScannerFeature(
                 override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
                     val cb = activeCallback
                     stopScanner(isCancelled = false)
+                    if (!isActivityAlive()) {
+                        try {
+                            if (outFile.exists()) outFile.delete()
+                        } catch (_: Exception) {
+                        }
+                        return
+                    }
                     onCaptured(outFile, cb)
                 }
 
                 override fun onError(exception: ImageCaptureException) {
                     isCapturing.set(false)
-                    Toast.makeText(activity, "পাসপোর্ট ক্যাপচার ব্যর্থ হয়েছে: ${exception.message}", Toast.LENGTH_SHORT).show()
+                    try {
+                        if (outFile.exists()) outFile.delete()
+                    } catch (_: Exception) {
+                    }
+                    if (isActivityAlive()) {
+                        Toast.makeText(activity, "পাসপোর্ট ক্যাপচার ব্যর্থ হয়েছে: ${exception.message}", Toast.LENGTH_SHORT).show()
+                    }
                 }
             }
         )
@@ -335,7 +353,7 @@ class PassportCameraScannerFeature(
 
         val cb = activeCallback
         activeCallback = null
-        if (isCancelled && cb != null) {
+        if (isCancelled && cb != null && isActivityAlive()) {
             bridge.sendResponseToWeb(
                 BridgeResponse(Actions.START_KYC, Status.CANCELLED, message = "Passport scan cancelled"),
                 cb
