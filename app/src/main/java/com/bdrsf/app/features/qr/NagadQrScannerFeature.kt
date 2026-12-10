@@ -1,4 +1,4 @@
-// File: app/src/main/java/com/bdrsf/app/features/qr/NagadQrScannerFeature.kt
+// File: app/src/main/java/com/bdrsf/app/features/qr/UpayQrScannerFeature.kt
 package com.bdrsf.app.features.qr
 
 import android.app.Activity
@@ -9,28 +9,28 @@ import com.bdrsf.app.bridge.AndroidBridge
 import org.json.JSONObject
 
 /**
- * নগদ (Nagad) ডেডিকেটেড QR ডিকোডার ও স্ক্যানার।
+ * উপায় (Upay / UCB) সম্পূর্ণ স্বাধীন ডিকোডার ও স্ক্যানার।
  */
-class NagadQrScannerFeature(
+class UpayQrScannerFeature(
     activity: Activity,
     rootContainer: ViewGroup,
     bridge: AndroidBridge
 ) : BaseQrScannerFeature(activity, rootContainer, bridge) {
 
     companion object {
-        private val NAGAD_AGENT_MCCS = setOf("0000", "4111", "4829", "6010", "6011", "6012", "7299")
+        private val UPAY_AGENT_MCCS = setOf("0000", "4829", "6010", "6011", "6012")
     }
 
-    override fun getHudAccentColor(): Int = Color.parseColor("#F6921E")
+    override fun getHudAccentColor(): Int = Color.parseColor("#0072BC")
 
     override fun getDefaultPromptText(mode: String, context: String): String {
         return when {
             mode == "cash_out" || context == "mfs_agent" ->
-                "ফ্রেমের ভেতরে নগদ এজেন্ট QR কোড রাখুন"
+                "ফ্রেমের ভেতরে উপায় এজেন্ট QR কোড রাখুন"
             mode == "payment" || context == "mfs_merchant" ->
-                "ফ্রেমের ভেতরে নগদ মার্চেন্ট QR কোড রাখুন"
+                "ফ্রেমের ভেতরে উপায় মার্চেন্ট QR কোড রাখুন"
             else ->
-                "ফ্রেমের ভেতরে নগদ QR কোড রাখুন"
+                "ফ্রেমের ভেতরে উপায় QR কোড রাখুন"
         }
     }
 
@@ -52,21 +52,20 @@ class NagadQrScannerFeature(
         ) {
             return QrDecodeResult(
                 isValid = false,
-                errorMessage = "এটি BDRSF ওয়ালেট QR কোড! অনুগ্রহ করে নগদ QR কোড স্ক্যান করুন।",
+                errorMessage = "এটি BDRSF ওয়ালেট QR কোড! অনুগ্রহ করে উপায় QR কোড স্ক্যান করুন।",
                 isProviderMatch = false
             )
         }
 
         if (lower.contains("bkash") ||
             lower.contains("bka.sh") ||
+            lower.contains("nagad") ||
             lower.contains("rocket") ||
-            lower.contains("dbbl") ||
-            lower.contains("upay") ||
-            lower.contains("ucb")
+            lower.contains("dbbl")
         ) {
             return QrDecodeResult(
                 isValid = false,
-                errorMessage = "এটি অন্য অপারেটরের QR কোড! অনুগ্রহ করে নগদ QR কোড স্ক্যান করুন।",
+                errorMessage = "এটি অন্য অপারেটরের QR কোড! অনুগ্রহ করে উপায় QR কোড স্ক্যান করুন।",
                 isProviderMatch = false
             )
         }
@@ -75,15 +74,13 @@ class NagadQrScannerFeature(
         var accountRole = "unknown"
         var storeName = ""
         var ownerName = ""
-        var storeLocation = ""
         var mcc = ""
         var amount = ""
-        var isNagadConfirmed = lower.contains("nagad") || lower.contains("uddokta")
+        var isUpayConfirmed = lower.contains("upay") || lower.contains("ucb")
 
         if (trimmed.startsWith("000201")) {
             val rootTags = QrScannerFeature.parseEmvTags(trimmed)
-            val tag59Val = (rootTags["59"] ?: "").trim()
-            val tag60City = (rootTags["60"] ?: "").trim()
+            storeName = (rootTags["59"] ?: "").trim()
             mcc = (rootTags["52"] ?: "").trim()
             amount = (rootTags["54"] ?: "").trim()
 
@@ -95,31 +92,31 @@ class NagadQrScannerFeature(
                 val subData = rootTags[tagKey] ?: continue
                 val subLower = subData.lowercase()
 
-                if (subLower.contains("nagad") || subLower.contains("uddokta")) {
-                    isNagadConfirmed = true
+                if (subLower.contains("upay") || subLower.contains("ucb")) {
+                    isUpayConfirmed = true
                 }
 
                 val subTags = QrScannerFeature.parseEmvTags(subData)
                 val gui = (subTags["00"] ?: "").lowercase()
-                if (gui.contains("nagad")) {
-                    isNagadConfirmed = true
+                if (gui.contains("upay") || gui.contains("ucb")) {
+                    isUpayConfirmed = true
                 }
 
                 for (subKey in listOf("01", "02", "03", "04")) {
                     val valStr = subTags[subKey] ?: continue
-                    val mobile = extractNagadMobile(valStr)
-                    if (mobile.isNotEmpty() && (accountNumber.isEmpty() || gui.contains("nagad") || subLower.contains("nagad"))) {
+                    val mobile = extractUpayMobile(valStr)
+                    if (mobile.isNotEmpty() && (accountNumber.isEmpty() || gui.contains("upay") || subLower.contains("upay"))) {
                         accountNumber = mobile
                     }
                 }
                 if (accountNumber.isEmpty()) {
-                    val fallbackMobile = extractNagadMobile(subData)
+                    val fallbackMobile = extractUpayMobile(subData)
                     if (fallbackMobile.isNotEmpty()) accountNumber = fallbackMobile
                 }
 
                 val roleCode = (subTags["03"] ?: "").trim().uppercase()
                 val subTokens = listOf(subTags["02"], subTags["03"], subTags["04"]).joinToString(" ").lowercase()
-                if (roleCode == "AG" || roleCode == "02" || subTokens.contains("agent") || subTokens.contains("uddokta")) {
+                if (roleCode == "AG" || roleCode == "02" || subTokens.contains("agent")) {
                     hasExplicitAgentTag = true
                 } else if (roleCode == "MR" || roleCode == "03" || subTokens.contains("merchant")) {
                     hasExplicitMerchantTag = true
@@ -131,55 +128,28 @@ class NagadQrScannerFeature(
                 val addTags = QrScannerFeature.parseEmvTags(addRaw)
 
                 if (accountNumber.isEmpty()) {
-                    accountNumber = extractNagadMobile(
-                        addTags["02"] ?: addTags["01"] ?: addTags["05"] ?: addRaw
-                    )
+                    accountNumber = extractUpayMobile(addTags["02"] ?: addTags["01"] ?: addTags["05"] ?: addRaw)
                 }
 
-                for (storeKey in listOf("03", "07", "08")) {
-                    val candidateStore = cleanFieldValue(addTags[storeKey] ?: "")
-                    if (candidateStore.isNotEmpty() &&
-                        !candidateStore.equals(tag59Val, ignoreCase = true) &&
-                        !candidateStore.matches(Regex("^01[3-9][0-9]{8}$"))
-                    ) {
-                        storeName = candidateStore
-                        break
-                    }
-                }
-
-                val rawAddr = cleanFieldValue(addTags["50"] ?: addTags["04"] ?: addTags["09"] ?: "")
-                storeLocation = buildNagadLocation(rawAddr, tag60City)
-            }
-
-            if (storeLocation.isEmpty() && tag60City.isNotEmpty()) {
-                storeLocation = cleanFieldValue(tag60City)
-            }
-
-            val cleaned59 = cleanFieldValue(tag59Val)
-            if (cleaned59.isNotEmpty()) {
-                if (storeName.isNotEmpty()) {
-                    if (!cleaned59.equals(storeName, ignoreCase = true)) {
-                        ownerName = cleaned59
-                    }
-                } else {
-                    if (looksLikeBusinessTitle(cleaned59)) {
-                        storeName = cleaned59
-                    } else {
-                        ownerName = cleaned59
-                    }
+                val candidateOwner = (addTags["03"] ?: addTags["06"] ?: addTags["09"] ?: "").trim()
+                if (candidateOwner.isNotEmpty() &&
+                    !candidateOwner.all { it.isDigit() } &&
+                    !candidateOwner.equals(storeName, ignoreCase = true)
+                ) {
+                    ownerName = candidateOwner
                 }
             }
 
             if (accountNumber.isEmpty()) {
-                accountNumber = extractNagadMobile(trimmed)
+                accountNumber = extractUpayMobile(trimmed)
             }
 
             if (accountNumber.isNotEmpty()) {
                 accountRole = when {
                     hasExplicitAgentTag && !hasExplicitMerchantTag -> "agent"
                     hasExplicitMerchantTag && !hasExplicitAgentTag -> "merchant"
-                    mcc in NAGAD_AGENT_MCCS -> "agent"
-                    mcc.isNotEmpty() && mcc !in NAGAD_AGENT_MCCS -> "merchant"
+                    mcc in UPAY_AGENT_MCCS -> "agent"
+                    mcc.isNotEmpty() && mcc !in UPAY_AGENT_MCCS -> "merchant"
                     expectedMode == "cash_out" || context == "mfs_agent" -> "agent"
                     expectedMode == "payment" || context == "mfs_merchant" -> "merchant"
                     else -> "merchant"
@@ -189,66 +159,51 @@ class NagadQrScannerFeature(
             try {
                 val obj = JSONObject(trimmed)
                 val prov = obj.optString("provider", "").lowercase()
-                if (prov == "nagad") isNagadConfirmed = true
+                if (prov == "upay" || prov == "ucb") isUpayConfirmed = true
 
-                if (isNagadConfirmed) {
-                    accountNumber = extractNagadMobile(
+                if (isUpayConfirmed) {
+                    accountNumber = extractUpayMobile(
                         obj.optString("accountNumber", obj.optString("phone", obj.optString("wallet", obj.toString())))
                     )
-                    storeName = cleanFieldValue(
-                        obj.optString("storeName", obj.optString("merchantName", obj.optString("shopName", "")))
-                    )
-                    ownerName = cleanFieldValue(
-                        obj.optString("ownerName", obj.optString("accountName", obj.optString("name", "")))
-                    )
-                    val city = cleanFieldValue(obj.optString("city", obj.optString("district", "")))
-                    val loc = cleanFieldValue(
-                        obj.optString("storeLocation", obj.optString("location", obj.optString("area", obj.optString("address", ""))))
-                    )
-                    storeLocation = buildNagadLocation(loc, city)
+                    storeName = obj.optString("storeName", obj.optString("merchantName", obj.optString("shopName", ""))).trim()
+                    ownerName = obj.optString("ownerName", obj.optString("accountName", obj.optString("name", ""))).trim()
                     mcc = obj.optString("mcc", "").trim()
                     amount = obj.optString("amount", "").trim()
 
                     val typeStr = obj.optString("accountRole", obj.optString("role", obj.optString("type", ""))).lowercase()
                     accountRole = when {
-                        typeStr.contains("agent") || typeStr.contains("uddokta") -> "agent"
+                        typeStr.contains("agent") -> "agent"
                         typeStr.contains("merchant") -> "merchant"
                         else -> "unknown"
                     }
                 }
             } catch (_: Exception) {
             }
-        } else if (lower.startsWith("http://") || lower.startsWith("https://") || lower.startsWith("nagad://")) {
-            if (isNagadConfirmed) {
+        } else if (lower.startsWith("http://") || lower.startsWith("https://") || lower.startsWith("upay://")) {
+            if (isUpayConfirmed) {
                 try {
                     val uri = Uri.parse(trimmed)
-                    val queryAccount = uri.getQueryParameter("account")
-                        ?: uri.getQueryParameter("phone")
-                        ?: uri.getQueryParameter("wallet")
-                        ?: uri.getQueryParameter("msisdn")
-                        ?: trimmed
-                    accountNumber = extractNagadMobile(queryAccount)
-                    storeName = cleanFieldValue(uri.getQueryParameter("store") ?: uri.getQueryParameter("merchant") ?: "")
-                    ownerName = cleanFieldValue(uri.getQueryParameter("name") ?: uri.getQueryParameter("owner") ?: "")
-                    val loc = cleanFieldValue(uri.getQueryParameter("location") ?: uri.getQueryParameter("area") ?: "")
-                    val city = cleanFieldValue(uri.getQueryParameter("city") ?: uri.getQueryParameter("district") ?: "")
-                    storeLocation = buildNagadLocation(loc, city)
+                    accountNumber = extractUpayMobile(
+                        uri.getQueryParameter("account") ?: uri.getQueryParameter("phone") ?: trimmed
+                    )
+                    storeName = (uri.getQueryParameter("store") ?: uri.getQueryParameter("merchant") ?: "").trim()
+                    ownerName = (uri.getQueryParameter("name") ?: uri.getQueryParameter("owner") ?: "").trim()
                     amount = (uri.getQueryParameter("amount") ?: "").trim()
 
                     val pathAndQuery = (uri.path.orEmpty() + " " + uri.query.orEmpty()).lowercase()
                     accountRole = when {
-                        pathAndQuery.contains("agent") || pathAndQuery.contains("uddokta") || pathAndQuery.contains("cashout") -> "agent"
+                        pathAndQuery.contains("agent") || pathAndQuery.contains("cashout") -> "agent"
                         pathAndQuery.contains("merchant") || pathAndQuery.contains("pay") -> "merchant"
                         else -> "unknown"
                     }
                 } catch (_: Exception) {
-                    accountNumber = extractNagadMobile(trimmed)
+                    accountNumber = extractUpayMobile(trimmed)
                 }
             }
-        } else if (isNagadConfirmed) {
-            accountNumber = extractNagadMobile(trimmed)
+        } else if (isUpayConfirmed) {
+            accountNumber = extractUpayMobile(trimmed)
             accountRole = when {
-                lower.contains("agent") || lower.contains("uddokta") -> "agent"
+                lower.contains("agent") -> "agent"
                 lower.contains("merchant") || lower.contains("pay") -> "merchant"
                 else -> "unknown"
             }
@@ -257,12 +212,12 @@ class NagadQrScannerFeature(
         if (accountNumber.isEmpty()) {
             return QrDecodeResult(
                 isValid = false,
-                errorMessage = if (isNagadConfirmed) {
-                    "এটি এনক্রিপ্টেড পার্সোনাল নগদ QR কোড! অনুগ্রহ করে নগদ এজেন্ট বা মার্চেন্ট QR কোড স্ক্যান করুন।"
+                errorMessage = if (isUpayConfirmed) {
+                    "এটি এনক্রিপ্টেড পার্সোনাল উপায় QR কোড! অনুগ্রহ করে উপায় এজেন্ট বা মার্চেন্ট QR কোড স্ক্যান করুন।"
                 } else {
-                    "সঠিক নগদ QR কোড শনাক্ত করা যায়নি।"
+                    "সঠিক উপায় QR কোড শনাক্ত করা যায়নি।"
                 },
-                isProviderMatch = isNagadConfirmed
+                isProviderMatch = isUpayConfirmed
             )
         }
 
@@ -270,14 +225,14 @@ class NagadQrScannerFeature(
             if (accountRole == "merchant") {
                 return QrDecodeResult(
                     isValid = false,
-                    errorMessage = "এটি নগদ মার্চেন্ট QR কোড! ক্যাশ আউটের জন্য অনুগ্রহ করে নগদ এজেন্ট QR কোড স্ক্যান করুন।",
+                    errorMessage = "এটি উপায় মার্চেন্ট QR কোড! ক্যাশ আউটের জন্য অনুগ্রহ করে উপায় এজেন্ট QR কোড স্ক্যান করুন।",
                     isProviderMatch = true
                 )
             }
             if (accountRole != "agent") {
                 return QrDecodeResult(
                     isValid = false,
-                    errorMessage = "এটি নগদ এজেন্ট QR কোড নয়! অনুগ্রহ করে অনুমোদিত নগদ এজেন্ট QR কোড স্ক্যান করুন।",
+                    errorMessage = "এটি উপায় এজেন্ট QR কোড নয়! অনুগ্রহ করে অনুমোদিত উপায় এজেন্ট QR কোড স্ক্যান করুন।",
                     isProviderMatch = true
                 )
             }
@@ -285,21 +240,21 @@ class NagadQrScannerFeature(
             if (accountRole == "agent") {
                 return QrDecodeResult(
                     isValid = false,
-                    errorMessage = "এটি নগদ এজেন্ট QR কোড! পেমেন্টের জন্য অনুগ্রহ করে নগদ মার্চেন্ট QR কোড স্ক্যান করুন।",
+                    errorMessage = "এটি উপায় এজেন্ট QR কোড! পেমেন্টের জন্য অনুগ্রহ করে উপায় মার্চেন্ট QR কোড স্ক্যান করুন।",
                     isProviderMatch = true
                 )
             }
             if (accountRole != "merchant") {
                 return QrDecodeResult(
                     isValid = false,
-                    errorMessage = "এটি নগদ মার্চেন্ট QR কোড নয়! অনুগ্রহ করে অনুমোদিত নগদ মার্চেন্ট QR কোড স্ক্যান করুন।",
+                    errorMessage = "এটি উপায় মার্চেন্ট QR কোড নয়! অনুগ্রহ করে অনুমোদিত উপায় মার্চেন্ট QR কোড স্ক্যান করুন।",
                     isProviderMatch = true
                 )
             }
         }
 
         val payload = QrScannerFeature.buildStandardPayload(
-            provider = "nagad",
+            provider = "upay",
             accountNumber = accountNumber,
             rawAccountNumber = accountNumber,
             accountRole = accountRole,
@@ -309,12 +264,7 @@ class NagadQrScannerFeature(
             amount = amount,
             rawContent = trimmed,
             isEncrypted = false
-        ).apply {
-            if (storeLocation.isNotEmpty()) {
-                put("storeLocation", storeLocation)
-                put("location", storeLocation)
-            }
-        }
+        )
 
         return QrDecodeResult(
             isValid = true,
@@ -323,38 +273,7 @@ class NagadQrScannerFeature(
         )
     }
 
-    private fun cleanFieldValue(raw: String): String {
-        return raw
-            .replace(Regex("^[A-Za-z]-"), "")
-            .replace(Regex("\\s+"), " ")
-            .trim(',', ' ', '-', '/')
-            .trim()
-    }
-
-    private fun buildNagadLocation(rawAddress: String, rawCity: String): String {
-        val parts = mutableListOf<String>()
-        if (rawAddress.isNotEmpty()) {
-            rawAddress.split(',', '/', '|').map { cleanFieldValue(it) }.filter { it.isNotEmpty() }.forEach { token ->
-                if (parts.none { it.equals(token, ignoreCase = true) }) {
-                    parts.add(token)
-                }
-            }
-        }
-        val city = cleanFieldValue(rawCity)
-        if (city.isNotEmpty() && parts.none { it.equals(city, ignoreCase = true) }) {
-            parts.add(city)
-        }
-        return parts.take(3).joinToString(" • ")
-    }
-
-    private fun looksLikeBusinessTitle(text: String): Boolean {
-        return Regex(
-            "\\b(store|shop|enterprise|telecom|traders|mart|pharmacy|center|centre|agency|point|bazar|bazaar|group|sons|brothers|ltd|limited|variety|general|digital|service|services|uddokta)\\b",
-            RegexOption.IGNORE_CASE
-        ).containsMatchIn(text)
-    }
-
-    private fun extractNagadMobile(text: String): String {
+    private fun extractUpayMobile(text: String): String {
         if (text.isBlank()) return ""
         val sanitized = text
             .replace("+880", "0")
