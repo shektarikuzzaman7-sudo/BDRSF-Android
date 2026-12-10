@@ -17,9 +17,7 @@ import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
 /**
- * BDRSF পাসপোর্ট ডকুমেন্ট প্রসেসর:
- * - পাসপোর্টের মূল ছবি অক্ষত রেখে ML Kit দিয়ে পাসপোর্টে থাকা মুখের ছবি আলাদা কপি করে কাটে।
- * - PassportQrAndMrzDecoder ব্যবহার করে QR কোড, MRZ এবং ইংরেজি তথ্য বের করে।
+ * BDRSF পাসপোর্ট ডকুমেন্ট প্রসেসর।
  */
 class PassportDocumentProcessorFeature(
     private val activity: Activity,
@@ -43,6 +41,8 @@ class PassportDocumentProcessorFeature(
     @Volatile
     private var destroyed = false
 
+    private fun isActivityAlive(): Boolean = !destroyed && !activity.isFinishing && !activity.isDestroyed
+
     fun clearCache() {
         cachedCroppedFaceBase64 = ""
     }
@@ -50,7 +50,7 @@ class PassportDocumentProcessorFeature(
     fun getCachedCroppedFace(): String = cachedCroppedFaceBase64
 
     fun openGalleryPicker(callback: String?) {
-        if (destroyed) return
+        if (!isActivityAlive()) return
         pendingCallback = callback
         val intent = Intent(Intent.ACTION_PICK, MediaStore.Images.Media.EXTERNAL_CONTENT_URI).apply {
             type = "image/*"
@@ -69,7 +69,7 @@ class PassportDocumentProcessorFeature(
         val callback = pendingCallback
         pendingCallback = null
 
-        if (destroyed) return true
+        if (!isActivityAlive()) return true
         if (resultCode != Activity.RESULT_OK) {
             bridge.sendResponseToWeb(
                 BridgeResponse(Actions.START_KYC, Status.CANCELLED, message = "Passport gallery selection cancelled"),
@@ -94,13 +94,20 @@ class PassportDocumentProcessorFeature(
     }
 
     fun processPassportFile(file: File, callback: String?) {
-        if (destroyed) return
+        if (!isActivityAlive()) {
+            try {
+                if (file.exists()) file.delete()
+            } catch (_: Exception) {
+            }
+            return
+        }
         if (!file.exists() || file.length() <= 0L) {
             notifyError("পাসপোর্টের ছবি পাওয়া যায়নি", callback)
             return
         }
 
         activity.runOnUiThread {
+            if (!isActivityAlive()) return@runOnUiThread
             webView.evaluateJavascript(
                 "if(window.onImageScanningStarted) { window.onImageScanningStarted('passport'); }",
                 null
@@ -110,6 +117,7 @@ class PassportDocumentProcessorFeature(
         bgExecutor.execute {
             var bitmap: Bitmap? = null
             try {
+                if (!isActivityAlive()) return@execute
                 KycImageUtils.fixExifOrientationInPlace(file)
                 bitmap = KycImageUtils.decodeSampledBitmap(file, 1600)
                 if (bitmap == null || bitmap.isRecycled) {
@@ -128,10 +136,7 @@ class PassportDocumentProcessorFeature(
                     return@execute
                 }
 
-                // মূল পাসপোর্ট ছবি অপরিবর্তিত রাখা
                 val fullPassportBase64 = KycImageUtils.encodeBitmapToDataUri(bitmap, 88)
-
-                // পাসপোর্ট থেকে মুখের ছবিটির আলাদা কপি কাটা
                 val croppedFaceCopy = KycImageUtils.cropStandalonePortraitCopy(bitmap)
                 if (croppedFaceCopy.isNotBlank()) {
                     cachedCroppedFaceBase64 = croppedFaceCopy
@@ -160,7 +165,7 @@ class PassportDocumentProcessorFeature(
                 }
 
                 activity.runOnUiThread {
-                    if (destroyed) return@runOnUiThread
+                    if (!isActivityAlive()) return@runOnUiThread
                     Toast.makeText(activity, "✔ পাসপোর্ট যাচাই ও ছবি কপি সম্পন্ন", Toast.LENGTH_SHORT).show()
 
                     webView.evaluateJavascript(
@@ -194,9 +199,9 @@ class PassportDocumentProcessorFeature(
     }
 
     private fun notifyError(message: String, callback: String?) {
-        if (destroyed) return
+        if (!isActivityAlive()) return
         activity.runOnUiThread {
-            if (destroyed) return@runOnUiThread
+            if (!isActivityAlive()) return@runOnUiThread
             Toast.makeText(activity, message, Toast.LENGTH_LONG).show()
             webView.evaluateJavascript(
                 "if(window.handleDocumentValidationFailed) { window.handleDocumentValidationFailed('passport', ${JSONObject.quote(message)}); }",
