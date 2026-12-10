@@ -9,8 +9,8 @@ import com.bdrsf.app.bridge.AndroidBridge
 import org.json.JSONObject
 
 /**
- * বিকাশ (bKash) Raw Passthrough QR / Barcode স্ক্যানার।
- * কোনো ফিল্টার বা ব্লক না করে QR/বারকোড থেকে যা পায়, সব সরাসরি ওয়েবে পাঠায়।
+ * বিকাশ (bKash) ডিফল্ট Raw Passthrough QR / Barcode স্ক্যানার।
+ * ভবিষ্যতে বিকাশ সার্ভার কানেকশন যুক্ত না হওয়া পর্যন্ত কোনো ব্লক বা এরর ছাড়া Raw ডেটা পাঠায়।
  */
 class BkashQrScannerFeature(
     activity: Activity,
@@ -21,7 +21,7 @@ class BkashQrScannerFeature(
     override fun getHudAccentColor(): Int = Color.parseColor("#E2136E")
 
     override fun getDefaultPromptText(mode: String, context: String): String {
-        return "ফ্রেমের ভেতরে বিকাশ QR বা বারকোড রাখুন (Raw Capture)"
+        return "ফ্রেমের ভেতরে বিকাশ QR বা বারকোড রাখুন"
     }
 
     override fun decodeProviderQr(
@@ -57,14 +57,23 @@ class BkashQrScannerFeature(
             try {
                 val obj = JSONObject(trimmed)
                 parsedTagsMap = obj
-                extractedMobile = extractBkashMobile(
-                    obj.optString("accountNumber", obj.optString("phone", obj.optString("wallet", trimmed)))
+                val candidateAccount = obj.optString(
+                    "accountNumber",
+                    obj.optString("phone", obj.optString("wallet", ""))
                 )
+                extractedMobile = extractBkashMobile(candidateAccount).ifBlank {
+                    extractBkashMobile(trimmed)
+                }
                 storeName = obj.optString("storeName", obj.optString("merchantName", "")).trim()
                 ownerName = obj.optString("ownerName", obj.optString("accountName", obj.optString("name", ""))).trim()
                 amount = obj.optString("amount", "").trim()
-            } catch (_: Exception) {}
-        } else if (trimmed.startsWith("http://", true) || trimmed.startsWith("https://", true) || trimmed.startsWith("bkash://", true)) {
+            } catch (_: Exception) {
+            }
+        } else if (
+            trimmed.startsWith("http://", true) ||
+            trimmed.startsWith("https://", true) ||
+            trimmed.startsWith("bkash://", true)
+        ) {
             try {
                 val uri = Uri.parse(trimmed)
                 extractedMobile = extractBkashMobile(
@@ -76,7 +85,8 @@ class BkashQrScannerFeature(
                 storeName = (uri.getQueryParameter("store") ?: uri.getQueryParameter("merchant") ?: "").trim()
                 ownerName = (uri.getQueryParameter("name") ?: uri.getQueryParameter("owner") ?: "").trim()
                 amount = (uri.getQueryParameter("amount") ?: "").trim()
-            } catch (_: Exception) {}
+            } catch (_: Exception) {
+            }
         }
 
         val payload = QrScannerFeature.buildStandardPayload(
