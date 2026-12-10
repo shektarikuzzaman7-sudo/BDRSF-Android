@@ -14,10 +14,7 @@ import java.util.Date
 import java.util.Locale
 
 /**
- * BDRSF ডেডিকেটেড পাসপোর্ট QR কোড, ICAO MRZ এবং ইংরেজি ফিল্ড ডিকোডার:
- * - ই-পাসপোর্ট / MRP পাসপোর্টের QR Code ও 2D বারকোড পড়ে।
- * - ২-লাইনের ICAO 9303 TD3 MRZ (P<BGD...) পার্স করে।
- * - পাসপোর্টের সব ইংরেজি তথ্য বের করে দেয়।
+ * BDRSF ডেডিকেটেড পাসপোর্ট QR কোড, ICAO MRZ এবং ইংরেজি ফিল্ড ডিকোডার।
  */
 class PassportQrAndMrzDecoder {
 
@@ -39,6 +36,10 @@ class PassportQrAndMrzDecoder {
         .build()
 
     fun decodePassport(bitmap: Bitmap): PassportDecodedResult {
+        if (bitmap.isRecycled) {
+            return PassportDecodedResult(false, "", emptyMap(), "")
+        }
+
         val textRecognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
         val barcodeScanner = BarcodeScanning.getClient(barcodeOptions)
 
@@ -46,8 +47,9 @@ class PassportQrAndMrzDecoder {
         var qrValue = ""
 
         try {
-            visionText = Tasks.await(textRecognizer.process(InputImage.fromBitmap(bitmap, 0)))
-            val barcodes = Tasks.await(barcodeScanner.process(InputImage.fromBitmap(bitmap, 0)))
+            val inputImage = InputImage.fromBitmap(bitmap, 0)
+            visionText = Tasks.await(textRecognizer.process(inputImage))
+            val barcodes = Tasks.await(barcodeScanner.process(inputImage))
             qrValue = barcodes.firstOrNull { !it.rawValue.isNullOrBlank() }?.rawValue?.trim().orEmpty()
         } catch (_: Exception) {
         } finally {
