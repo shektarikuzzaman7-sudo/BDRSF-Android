@@ -174,7 +174,7 @@ class QrScannerFeature(
             if (!isStrictMfsContext) {
                 val walletRes = walletScanner.decodeProviderQr(rawContent, "", "")
                 if (walletRes.isValid) {
-                    return applyHomeRoleRouting(walletRes.payloadJson, activeUserRole)
+                    return applyHomeRoleRouting(walletRes.payloadJson, super.activeUserRole)
                 }
             }
 
