@@ -49,10 +49,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * BDRSF ডেডিকেটেড NID কাস্টম CameraX স্ক্যানার (Front & Back আলাদা লজিকসহ):
- * - ISO/IEC 7810 ID-1 (1.586:1) কার্ড ফ্রেম।
- * - NID Front: মুখমণ্ডল + NID টেক্সট সিগন্যাল নিশ্চিত করে অটো-ক্যাপচার।
- * - NID Back: PDF417 / MicroPDF417 / Digital NID QR কোড ডিটেক্ট হলেই অটো-ক্যাপচার।
+ * BDRSF ডেডিকেটেড NID কাস্টম CameraX স্ক্যানার।
  */
 class NidCameraScannerFeature(
     private val activity: Activity,
@@ -89,6 +86,8 @@ class NidCameraScannerFeature(
     var isScanningActive: Boolean = false
         private set
 
+    private fun isActivityAlive(): Boolean = !destroyed && !activity.isFinishing && !activity.isDestroyed
+
     private val textRecognizer by lazy {
         TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
     }
@@ -103,7 +102,7 @@ class NidCameraScannerFeature(
     }
 
     fun startScanner(slot: String, callback: String?) {
-        if (destroyed) return
+        if (!isActivityAlive()) return
         if (ContextCompat.checkSelfPermission(activity, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
             ActivityCompat.requestPermissions(activity, arrayOf(Manifest.permission.CAMERA), RC_CAMERA)
             return
@@ -111,7 +110,7 @@ class NidCameraScannerFeature(
         if (isScanningActive) return
 
         activity.runOnUiThread {
-            if (destroyed || isScanningActive) return@runOnUiThread
+            if (!isActivityAlive() || isScanningActive) return@runOnUiThread
             isScanningActive = true
             isCapturing.set(false)
             stableFrames = 0
@@ -210,9 +209,10 @@ class NidCameraScannerFeature(
     }
 
     private fun bindCamera() {
+        if (!isActivityAlive()) return
         val future = ProcessCameraProvider.getInstance(activity)
         future.addListener({
-            if (destroyed || !isScanningActive) return@addListener
+            if (!isActivityAlive() || !isScanningActive) return@addListener
             try {
                 cameraProvider = future.get()
                 setupPipelines()
@@ -240,7 +240,7 @@ class NidCameraScannerFeature(
             .build()
 
         analysis.setAnalyzer(cameraExecutor) { proxy ->
-            if (!isScanningActive || isCapturing.get() || destroyed) {
+            if (!isScanningActive || isCapturing.get() || !isActivityAlive()) {
                 proxy.close()
                 return@setAnalyzer
             }
@@ -276,7 +276,7 @@ class NidCameraScannerFeature(
                 val faceTask = cardFaceDetector.process(input)
                 Tasks.whenAllComplete(textTask, faceTask)
                     .addOnCompleteListener {
-                        if (isScanningActive && !isCapturing.get()) {
+                        if (isScanningActive && !isCapturing.get() && isActivityAlive()) {
                             val lines = if (textTask.isSuccessful) textTask.result.textBlocks.sumOf { it.lines.size } else 0
                             val hasFace = faceTask.isSuccessful && !faceTask.result.isNullOrEmpty()
                             if (lines >= 4 && hasFace) {
@@ -304,6 +304,10 @@ class NidCameraScannerFeature(
     }
 
     private fun takeHighQualityPhoto() {
+        if (!isActivityAlive()) {
+            isCapturing.set(false)
+            return
+        }
         val capture = imageCapture ?: run {
             isCapturing.set(false)
             return
@@ -320,12 +324,25 @@ class NidCameraScannerFeature(
                     val slot = activeSlot
                     val cb = activeCallback
                     stopScanner(isCancelled = false)
+                    if (!isActivityAlive()) {
+                        try {
+                            if (outFile.exists()) outFile.delete()
+                        } catch (_: Exception) {
+                        }
+                        return
+                    }
                     onCaptured(outFile, slot, cb)
                 }
 
                 override fun onError(exception: ImageCaptureException) {
                     isCapturing.set(false)
-                    Toast.makeText(activity, "ছবি তোলা ব্যর্থ হয়েছে: ${exception.message}", Toast.LENGTH_SHORT).show()
+                    try {
+                        if (outFile.exists()) outFile.delete()
+                    } catch (_: Exception) {
+                    }
+                    if (isActivityAlive()) {
+                        Toast.makeText(activity, "ছবি তোলা ব্যর্থ হয়েছে: ${exception.message}", Toast.LENGTH_SHORT).show()
+                    }
                 }
             }
         )
@@ -359,7 +376,7 @@ class NidCameraScannerFeature(
 
         val cb = activeCallback
         activeCallback = null
-        if (isCancelled && cb != null) {
+        if (isCancelled && cb != null && isActivityAlive()) {
             bridge.sendResponseToWeb(
                 BridgeResponse(Actions.START_KYC, Status.CANCELLED, message = "NID scan cancelled"),
                 cb
