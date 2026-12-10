@@ -9,10 +9,7 @@ import org.json.JSONObject
 import java.util.Locale
 
 /**
- * BDRSF কেন্দ্রীয় KYC অপারেটিং ইঞ্জিন:
- * - NID ক্যামেরা, পাসপোর্ট ক্যামেরা, PDF417/MicroPDF417/QR ডিকোডার,
- *   পাসপোর্ট QR/MRZ ডিকোডার, রিয়েল হিউম্যান ফেস ক্যামেরা এবং লোকাল ডকুমেন্ট মডিউলগুলোকে
- *   একক পরিচ্ছন্ন ইন্টারফেসের মাধ্যমে পরিচালনা করে।
+ * BDRSF কেন্দ্রীয় KYC অপারেটিং ইঞ্জিন।
  */
 class KycOperatingEngine(
     activity: Activity,
