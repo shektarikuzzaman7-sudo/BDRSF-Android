@@ -130,15 +130,20 @@ class MainActivity : AppCompatActivity(), AndroidBridge.BridgeActionHandler {
                 val title = intent.getStringExtra("title").orEmpty()
                 val message = intent.getStringExtra("message").orEmpty()
                 val type = intent.getStringExtra("type").orEmpty().ifBlank { "info" }
-                val unread = intent.getIntExtra("unread_count", BdrsfFirebaseMessagingService.getUnreadCount(applicationContext))
+                val unread = intent.getIntExtra(
+                    "unread_count",
+                    BdrsfFirebaseMessagingService.getUnreadCount(applicationContext)
+                )
                 BdrsfFirebaseMessagingService.applyLauncherBadge(applicationContext, unread)
-                if (::webView.isInitialized) {
+                if (::webView.isInitialized && ::androidBridge.isInitialized) {
                     val script = WebBridgeContract.buildPushAlertScript(title, message, type)
                     androidBridge.evaluateJavascript(script)
                 }
             }
         }
     }
+
+    private fun isActivityAlive(): Boolean = !isFinishing && !isDestroyed
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -160,11 +165,10 @@ class MainActivity : AppCompatActivity(), AndroidBridge.BridgeActionHandler {
         requestNotificationPermissionIfNeeded()
 
         if (isColdStartAfterKill) {
-            clearSessionOnAppKill()
-        } else {
-            val initialUrl = extractNotificationTargetUrl(intent) ?: WebAppConfig.BASE_URL
-            loadUrlWithNetworkGuard(initialUrl)
+            clearSessionCookiesPreservingLoginId()
         }
+        val initialUrl = extractNotificationTargetUrl(intent) ?: WebAppConfig.BASE_URL
+        loadUrlWithNetworkGuard(initialUrl)
     }
 
     private fun isInternetAvailable(): Boolean {
@@ -184,6 +188,7 @@ class MainActivity : AppCompatActivity(), AndroidBridge.BridgeActionHandler {
     }
 
     private fun loadUrlWithNetworkGuard(targetUrl: String) {
+        if (!isActivityAlive()) return
         lastLoadedOrFailedUrl = targetUrl
         if (!isInternetAvailable()) {
             showNetworkErrorScreen(
@@ -198,8 +203,9 @@ class MainActivity : AppCompatActivity(), AndroidBridge.BridgeActionHandler {
     }
 
     private fun showNetworkErrorScreen(reason: String, failingUrl: String) {
-        if (!::networkErrorLayout.isInitialized) return
+        if (!::networkErrorLayout.isInitialized || !isActivityAlive()) return
         runOnUiThread {
+            if (!isActivityAlive()) return@runOnUiThread
             hasMainFrameError = true
             if (failingUrl.isNotBlank() && failingUrl != "about:blank") {
                 lastLoadedOrFailedUrl = failingUrl
@@ -217,8 +223,9 @@ class MainActivity : AppCompatActivity(), AndroidBridge.BridgeActionHandler {
     }
 
     private fun hideNetworkErrorScreen() {
-        if (!::networkErrorLayout.isInitialized) return
+        if (!::networkErrorLayout.isInitialized || !isActivityAlive()) return
         runOnUiThread {
+            if (!isActivityAlive()) return@runOnUiThread
             hasMainFrameError = false
             networkErrorLayout.animate().cancel()
             networkErrorLayout.visibility = View.GONE
@@ -226,8 +233,9 @@ class MainActivity : AppCompatActivity(), AndroidBridge.BridgeActionHandler {
     }
 
     private fun showPremiumTransitionLoader() {
-        if (!::splashLayout.isInitialized) return
+        if (!::splashLayout.isInitialized || !isActivityAlive()) return
         runOnUiThread {
+            if (!isActivityAlive()) return@runOnUiThread
             loaderHideRunnable?.let { uiHandler.removeCallbacks(it) }
             loaderSafetyRunnable?.let { uiHandler.removeCallbacks(it) }
 
@@ -240,7 +248,6 @@ class MainActivity : AppCompatActivity(), AndroidBridge.BridgeActionHandler {
                 splashLayout.alpha = 1f
             }
 
-            // সর্বোচ্চ ৩ সেকেন্ডের সেফটি টাইমআউট যাতে স্লো নেটওয়ার্কেও স্ক্রিন আটকে না থাকে
             val safetyTask = Runnable { hidePremiumTransitionLoader(immediate = false) }
             loaderSafetyRunnable = safetyTask
             uiHandler.postDelayed(safetyTask, LOADER_MAX_TIMEOUT_MS)
@@ -248,8 +255,9 @@ class MainActivity : AppCompatActivity(), AndroidBridge.BridgeActionHandler {
     }
 
     private fun hidePremiumTransitionLoader(immediate: Boolean = false) {
-        if (!::splashLayout.isInitialized) return
+        if (!::splashLayout.isInitialized || !isActivityAlive()) return
         runOnUiThread {
+            if (!isActivityAlive()) return@runOnUiThread
             loaderSafetyRunnable?.let { uiHandler.removeCallbacks(it) }
             loaderHideRunnable?.let { uiHandler.removeCallbacks(it) }
 
@@ -268,14 +276,13 @@ class MainActivity : AppCompatActivity(), AndroidBridge.BridgeActionHandler {
             if (immediate) {
                 fadeOutTask.run()
             } else {
-                // ব্যাকগ্রাউন্ড ইমেজ ও থিম কালার পেইন্ট হওয়ার জন্য ৪০০ms স্মুথ বাফার
                 loaderHideRunnable = fadeOutTask
                 uiHandler.postDelayed(fadeOutTask, LOADER_PAINT_BUFFER_MS)
             }
         }
     }
 
-    private fun clearSessionOnAppKill() {
+    private fun clearSessionCookiesPreservingLoginId() {
         try {
             val cookieManager = CookieManager.getInstance()
             val urlForCookies = WebAppConfig.BASE_URL
@@ -294,24 +301,8 @@ class MainActivity : AppCompatActivity(), AndroidBridge.BridgeActionHandler {
                 )
             }
             cookieManager.flush()
-        } catch (_: Exception) {}
-
-        if (!isInternetAvailable()) {
-            showNetworkErrorScreen(
-                "আপনার ডিভাইসে ইন্টারনেট সংযোগ নেই। অনুগ্রহ করে ইন্টারনেট চালু করে পুনরায় চেষ্টা করুন।",
-                WebAppConfig.BASE_URL
-            )
-            return
+        } catch (_: Exception) {
         }
-
-        showPremiumTransitionLoader()
-        val baseClean = WebAppConfig.BASE_URL.substringBefore("?").trimEnd('/')
-        webView.loadUrl("$baseClean/index.php?page=logout")
-        webView.postDelayed({
-            if (::webView.isInitialized) {
-                loadUrlWithNetworkGuard(WebAppConfig.BASE_URL)
-            }
-        }, 300L)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -367,7 +358,8 @@ class MainActivity : AppCompatActivity(), AndroidBridge.BridgeActionHandler {
                     registerReceiver(newTokenReceiver, tokenFilter)
                 }
                 isTokenReceiverRegistered = true
-            } catch (_: Exception) {}
+            } catch (_: Exception) {
+            }
         }
 
         if (!isLivePushReceiverRegistered) {
@@ -379,7 +371,8 @@ class MainActivity : AppCompatActivity(), AndroidBridge.BridgeActionHandler {
                     registerReceiver(livePushReceiver, pushFilter)
                 }
                 isLivePushReceiverRegistered = true
-            } catch (_: Exception) {}
+            } catch (_: Exception) {
+            }
         }
     }
 
@@ -414,7 +407,8 @@ class MainActivity : AppCompatActivity(), AndroidBridge.BridgeActionHandler {
                     Uri.parse("package:$packageName")
                 )
                 startActivity(batteryIntent)
-            } catch (_: Exception) {}
+            } catch (_: Exception) {
+            }
         }
     }
 
@@ -433,31 +427,36 @@ class MainActivity : AppCompatActivity(), AndroidBridge.BridgeActionHandler {
                     pushTokenToWebView(token)
                 }
             }
-        } catch (_: Exception) {}
+        } catch (_: Exception) {
+        }
     }
 
     private fun pushTokenToWebView(token: String) {
-        if (!::webView.isInitialized || token.isBlank()) return
+        if (!::webView.isInitialized || !isActivityAlive() || token.isBlank()) return
         val escaped = JSONObject.quote(token)
         runOnUiThread {
+            if (!isActivityAlive()) return@runOnUiThread
             try {
                 webView.evaluateJavascript(
                     "(function(){ if (typeof window.bdrsfSyncFcmTokenToServer === 'function') { window.bdrsfSyncFcmTokenToServer($escaped); } })();",
                     null
                 )
-            } catch (_: Exception) {}
+            } catch (_: Exception) {
+            }
         }
     }
 
     private fun triggerWebViewLiveSync() {
-        if (!::webView.isInitialized) return
+        if (!::webView.isInitialized || !isActivityAlive()) return
         runOnUiThread {
+            if (!isActivityAlive()) return@runOnUiThread
             try {
                 webView.evaluateJavascript(
                     "(function(){ if (window.BDRSF_BRIDGE && typeof window.BDRSF_BRIDGE.forceSync === 'function') { window.BDRSF_BRIDGE.forceSync(); } else if (typeof window.syncRealTimeData === 'function') { window.syncRealTimeData(true); } })();",
                     null
                 )
-            } catch (_: Exception) {}
+            } catch (_: Exception) {
+            }
         }
     }
 
@@ -482,38 +481,44 @@ class MainActivity : AppCompatActivity(), AndroidBridge.BridgeActionHandler {
 
             @Suppress("DEPRECATION")
             window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
-        } catch (_: Exception) {}
+        } catch (_: Exception) {
+        }
     }
 
     private fun initViews() {
         val density = resources.displayMetrics.density
 
         mainLayout = RelativeLayout(this).apply {
-            layoutParams = RelativeLayout.LayoutParams(RelativeLayout.LayoutParams.MATCH_PARENT, RelativeLayout.LayoutParams.MATCH_PARENT)
+            layoutParams = RelativeLayout.LayoutParams(
+                RelativeLayout.LayoutParams.MATCH_PARENT,
+                RelativeLayout.LayoutParams.MATCH_PARENT
+            )
             setBackgroundColor(Color.TRANSPARENT)
         }
 
-        // স্ট্যাটাস বার ও নেভিগেশন বার স্বচ্ছ রেখে ইনসেট ওয়েবভিউকে পাস করা (শুধুমাত্র কীবোর্ড খুললে নিচে প্যাডিং)
         ViewCompat.setOnApplyWindowInsetsListener(mainLayout) { view, insets ->
             val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
             view.setPadding(0, 0, 0, ime.bottom)
             insets
         }
 
-        // ১. মেইন ওয়েবভিউ লেয়ার (স্বচ্ছ সিস্টেম বারের নিচ দিয়ে ওয়েবসাইটের ব্যাকগ্রাউন্ড/থিম কালার দৃশ্যমান থাকবে)
         webView = WebView(this).apply {
-            layoutParams = RelativeLayout.LayoutParams(RelativeLayout.LayoutParams.MATCH_PARENT, RelativeLayout.LayoutParams.MATCH_PARENT)
+            layoutParams = RelativeLayout.LayoutParams(
+                RelativeLayout.LayoutParams.MATCH_PARENT,
+                RelativeLayout.LayoutParams.MATCH_PARENT
+            )
             setBackgroundColor(Color.TRANSPARENT)
         }
         mainLayout.addView(webView)
 
-        // ২. প্রিমিয়াম নেটওয়ার্ক এরর স্ক্রিন
         networkErrorLayout = buildPremiumNetworkErrorView(density)
         mainLayout.addView(networkErrorLayout)
 
-        // ৩. প্রিমিয়াম লোগো + গোল্ডেন সার্কুলার ট্রানজিশন লোডার
         splashLayout = FrameLayout(this).apply {
-            layoutParams = FrameLayout.LayoutParams(RelativeLayout.LayoutParams.MATCH_PARENT, RelativeLayout.LayoutParams.MATCH_PARENT)
+            layoutParams = FrameLayout.LayoutParams(
+                RelativeLayout.LayoutParams.MATCH_PARENT,
+                RelativeLayout.LayoutParams.MATCH_PARENT
+            )
             setBackgroundColor(Color.parseColor("#04130F"))
             isClickable = true
             isFocusable = true
@@ -521,17 +526,22 @@ class MainActivity : AppCompatActivity(), AndroidBridge.BridgeActionHandler {
 
         val loaderSizePx = (155 * density).toInt()
         val circularProgressBar = ProgressBar(this, null, android.R.attr.progressBarStyleLarge).apply {
-            layoutParams = FrameLayout.LayoutParams(loaderSizePx, loaderSizePx).apply { gravity = Gravity.CENTER }
+            layoutParams = FrameLayout.LayoutParams(loaderSizePx, loaderSizePx).apply {
+                gravity = Gravity.CENTER
+            }
             try {
                 @Suppress("DEPRECATION")
                 indeterminateDrawable.setColorFilter(Color.parseColor("#FFD700"), PorterDuff.Mode.SRC_IN)
-            } catch (_: Exception) {}
+            } catch (_: Exception) {
+            }
         }
         splashLayout.addView(circularProgressBar)
 
         val logoSizePx = (130 * density).toInt()
         val logoImageView = ImageView(this).apply {
-            layoutParams = FrameLayout.LayoutParams(logoSizePx, logoSizePx).apply { gravity = Gravity.CENTER }
+            layoutParams = FrameLayout.LayoutParams(logoSizePx, logoSizePx).apply {
+                gravity = Gravity.CENTER
+            }
             val logoResId = resources.getIdentifier("ic_logo", "drawable", packageName)
             if (logoResId != 0) setImageResource(logoResId)
         }
@@ -677,6 +687,7 @@ class MainActivity : AppCompatActivity(), AndroidBridge.BridgeActionHandler {
             },
             onPageFinishedListener = {
                 runOnUiThread {
+                    if (!isActivityAlive()) return@runOnUiThread
                     if (!hasMainFrameError) {
                         hideNetworkErrorScreen()
                     }
@@ -731,6 +742,7 @@ class MainActivity : AppCompatActivity(), AndroidBridge.BridgeActionHandler {
                             val handledByWeb = result == "true"
                             if (!handledByWeb) {
                                 runOnUiThread {
+                                    if (!isActivityAlive()) return@runOnUiThread
                                     val currentUrl = webView.url ?: ""
                                     if (WebAppConfig.isHomeOrDashboard(currentUrl)) {
                                         onHandleBackPressRequested()
@@ -783,6 +795,7 @@ class MainActivity : AppCompatActivity(), AndroidBridge.BridgeActionHandler {
             @Suppress("DEPRECATION")
             startActivityForResult(intent, RC_GALLERY_QR)
         } catch (_: Exception) {
+            pendingGalleryQrCallback = null
             Toast.makeText(this, "গ্যালারি ওপেন করা যায়নি", Toast.LENGTH_SHORT).show()
         }
     }
@@ -814,6 +827,7 @@ class MainActivity : AppCompatActivity(), AndroidBridge.BridgeActionHandler {
     }
 
     override fun onOpenExternalUrlRequested(url: String) {
+        if (url.isBlank()) return
         try {
             val browserIntent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -830,7 +844,14 @@ class MainActivity : AppCompatActivity(), AndroidBridge.BridgeActionHandler {
             val info = JSONObject().apply {
                 put("packageName", packageName)
                 put("versionName", pInfo.versionName ?: "1.0.0")
-                put("versionCode", if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) pInfo.longVersionCode else pInfo.versionCode.toLong())
+                put(
+                    "versionCode",
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        pInfo.longVersionCode
+                    } else {
+                        pInfo.versionCode.toLong()
+                    }
+                )
                 put("osVersion", Build.VERSION.RELEASE)
                 put("sdkVersion", Build.VERSION.SDK_INT)
                 put("deviceModel", "${Build.MANUFACTURER} ${Build.MODEL}")
@@ -843,7 +864,11 @@ class MainActivity : AppCompatActivity(), AndroidBridge.BridgeActionHandler {
             )
         } catch (e: Exception) {
             androidBridge.sendResponseToWeb(
-                BridgeResponse(action = Actions.GET_APP_INFO, status = Status.ERROR, message = e.localizedMessage ?: "Error"),
+                BridgeResponse(
+                    action = Actions.GET_APP_INFO,
+                    status = Status.ERROR,
+                    message = e.localizedMessage ?: "Error"
+                ),
                 callback
             )
         }
@@ -872,6 +897,7 @@ class MainActivity : AppCompatActivity(), AndroidBridge.BridgeActionHandler {
     }
 
     private fun showExitConfirmationDialog() {
+        if (!isActivityAlive()) return
         AlertDialog.Builder(this)
             .setTitle("প্রস্থান নিশ্চিতকরণ")
             .setMessage("আপনি কি নিশ্চিতভাবে অ্যাপ থেকে বের হতে চান?")
@@ -885,8 +911,8 @@ class MainActivity : AppCompatActivity(), AndroidBridge.BridgeActionHandler {
     }
 
     override fun onSetSystemBarsRequested(statusBarColor: String, navBarColor: String, lightIcons: Boolean) {
+        if (!isActivityAlive()) return
         try {
-            // হার্ডকোডেড কালার পরিহার করে কাচের মতো স্বচ্ছ সিস্টেম বার বজায় রাখা
             @Suppress("DEPRECATION")
             window.statusBarColor = Color.TRANSPARENT
 
@@ -896,7 +922,8 @@ class MainActivity : AppCompatActivity(), AndroidBridge.BridgeActionHandler {
             val insetsController = WindowInsetsControllerCompat(window, window.decorView)
             insetsController.isAppearanceLightStatusBars = lightIcons
             insetsController.isAppearanceLightNavigationBars = lightIcons
-        } catch (_: Exception) {}
+        } catch (_: Exception) {
+        }
     }
 
     override fun onTriggerHapticRequested(type: String) {
@@ -914,7 +941,8 @@ class MainActivity : AppCompatActivity(), AndroidBridge.BridgeActionHandler {
                 }
                 else -> mainLayout.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
             }
-        } catch (_: Exception) {}
+        } catch (_: Exception) {
+        }
     }
 
     override fun onCustomActionRequested(action: String, payload: JSONObject, callback: String?) {
@@ -922,11 +950,11 @@ class MainActivity : AppCompatActivity(), AndroidBridge.BridgeActionHandler {
             "SHOW_TRANSITION_LOADER" -> showPremiumTransitionLoader()
             "HIDE_TRANSITION_LOADER" -> hidePremiumTransitionLoader(immediate = true)
             "PICK_CONTACT" -> contactPickerFeature.pickContact(callback)
-            "FORCE_REFRESH" -> {
+            Actions.FORCE_REFRESH -> {
                 showPremiumTransitionLoader()
                 WebAppConfig.forceRefreshWithCacheBypass(webView)
             }
-            "SCAN_SCREENSHOT_OCR" -> {
+            Actions.SCAN_SCREENSHOT_OCR -> {
                 val base64Img = payload.optString("image_base64", "")
                 if (base64Img.isNotBlank()) {
                     screenshotOcrFeature.scanBase64Image(base64Img, callback)
@@ -937,10 +965,10 @@ class MainActivity : AppCompatActivity(), AndroidBridge.BridgeActionHandler {
                     )
                 }
             }
-            "START_HD_FACE_CAMERA", "FACE_VERIFICATION", "START_FACE_LIVENESS" -> {
+            Actions.START_HD_FACE_CAMERA, Actions.FACE_VERIFICATION, "START_FACE_LIVENESS" -> {
                 kycOperatingEngine.startHdFaceCamera(callback)
             }
-            "PICK_KYC_GALLERY", "PICK_NID_GALLERY", "PICK_PASSPORT_GALLERY" -> {
+            Actions.PICK_KYC_GALLERY, Actions.PICK_NID_GALLERY, Actions.PICK_PASSPORT_GALLERY -> {
                 val slot = payload.optString("slot", payload.optString("mode", "nid_front"))
                 kycOperatingEngine.pickGallery(slot, callback)
             }
@@ -958,35 +986,38 @@ class MainActivity : AppCompatActivity(), AndroidBridge.BridgeActionHandler {
 
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        if (requestCode == NativeWebChromeClient.FILE_CHOOSER_REQUEST_CODE) {
-            webChromeClient.handleFileChooserResult(requestCode, resultCode, data)
-        } else if (requestCode == RC_GALLERY_QR) {
-            qrScannerFeature.handleGalleryResult(resultCode, data, pendingGalleryQrCallback)
-            pendingGalleryQrCallback = null
-        } else if (kycOperatingEngine.handleActivityResult(requestCode, resultCode, data)) {
-            return
-        } else if (contactPickerFeature.handleActivityResult(requestCode, resultCode, data)) {
-            return
-        } else {
-            super.onActivityResult(requestCode, resultCode, data)
+        when {
+            requestCode == NativeWebChromeClient.FILE_CHOOSER_REQUEST_CODE -> {
+                webChromeClient.handleFileChooserResult(requestCode, resultCode, data)
+            }
+            requestCode == RC_GALLERY_QR -> {
+                qrScannerFeature.handleGalleryResult(resultCode, data, pendingGalleryQrCallback)
+                pendingGalleryQrCallback = null
+            }
+            kycOperatingEngine.handleActivityResult(requestCode, resultCode, data) -> Unit
+            contactPickerFeature.handleActivityResult(requestCode, resultCode, data) -> Unit
+            else -> super.onActivityResult(requestCode, resultCode, data)
         }
     }
 
     override fun onDestroy() {
         super.onDestroy()
+        isAppProcessActive = false
         loaderSafetyRunnable?.let { uiHandler.removeCallbacks(it) }
         loaderHideRunnable?.let { uiHandler.removeCallbacks(it) }
 
         if (isTokenReceiverRegistered) {
             try {
                 unregisterReceiver(newTokenReceiver)
-            } catch (_: Exception) {}
+            } catch (_: Exception) {
+            }
             isTokenReceiverRegistered = false
         }
         if (isLivePushReceiverRegistered) {
             try {
                 unregisterReceiver(livePushReceiver)
-            } catch (_: Exception) {}
+            } catch (_: Exception) {
+            }
             isLivePushReceiverRegistered = false
         }
         restorePersistedLauncherBadge()
@@ -998,6 +1029,7 @@ class MainActivity : AppCompatActivity(), AndroidBridge.BridgeActionHandler {
             webView.stopLoading()
             mainLayout.removeView(webView)
             webView.destroy()
-        } catch (_: Exception) {}
+        } catch (_: Exception) {
+        }
     }
 }
