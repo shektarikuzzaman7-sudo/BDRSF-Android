@@ -19,16 +19,32 @@ class ScreenshotOcrFeature(
 ) {
 
     fun scanBase64Image(base64Data: String, callback: String?) {
+        var bitmap: Bitmap? = null
         try {
-            val cleanBase64 = base64Data.substringAfter(",", base64Data).trim()
+            val cleanBase64 = base64Data.substringAfter(",", base64Data).replace("\\s".toRegex(), "")
+            if (cleanBase64.isBlank()) {
+                sendError(callback, "Invalid screenshot image")
+                return
+            }
             val bytes = Base64.decode(cleanBase64, Base64.DEFAULT)
-            val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+            if (bytes.isEmpty()) {
+                sendError(callback, "Invalid screenshot image")
+                return
+            }
+            bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
             if (bitmap == null) {
                 sendError(callback, "Invalid screenshot image")
                 return
             }
-            runTextRecognition(InputImage.fromBitmap(bitmap, 0), callback)
+            val bmpToRecycle = bitmap
+            bitmap = null
+            runTextRecognition(
+                image = InputImage.fromBitmap(bmpToRecycle, 0),
+                callback = callback,
+                ownedBitmap = bmpToRecycle
+            )
         } catch (e: Exception) {
+            recycleQuietly(bitmap)
             sendError(callback, e.localizedMessage ?: "OCR decode error")
         }
     }
@@ -36,13 +52,17 @@ class ScreenshotOcrFeature(
     fun scanUriImage(uri: Uri, callback: String?) {
         try {
             val image = InputImage.fromFilePath(context, uri)
-            runTextRecognition(image, callback)
+            runTextRecognition(image = image, callback = callback, ownedBitmap = null)
         } catch (e: Exception) {
             sendError(callback, e.localizedMessage ?: "OCR file read error")
         }
     }
 
-    private fun runTextRecognition(image: InputImage, callback: String?) {
+    private fun runTextRecognition(
+        image: InputImage,
+        callback: String?,
+        ownedBitmap: Bitmap?
+    ) {
         val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
         recognizer.process(image)
             .addOnSuccessListener { visionText ->
@@ -67,6 +87,22 @@ class ScreenshotOcrFeature(
             .addOnFailureListener { e ->
                 sendError(callback, e.localizedMessage ?: "ML Kit OCR failed")
             }
+            .addOnCompleteListener {
+                recycleQuietly(ownedBitmap)
+                try {
+                    recognizer.close()
+                } catch (_: Exception) {
+                }
+            }
+    }
+
+    private fun recycleQuietly(bitmap: Bitmap?) {
+        try {
+            if (bitmap != null && !bitmap.isRecycled) {
+                bitmap.recycle()
+            }
+        } catch (_: Exception) {
+        }
     }
 
     private data class ExtractedPaymentInfo(
@@ -102,7 +138,6 @@ class ScreenshotOcrFeature(
         var foundLast4 = ""
 
         if (phoneMatches.size >= 2) {
-            // সাধারণত প্রথম নম্বরটি প্রেরক বা প্রাপকের হয়; শেষের দিকের নম্বর যাচাই করা
             foundSenderNum = phoneMatches.last()
             foundLast4 = foundSenderNum.takeLast(4)
         } else if (phoneMatches.size == 1) {
