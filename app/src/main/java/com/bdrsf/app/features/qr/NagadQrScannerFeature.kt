@@ -10,10 +10,6 @@ import org.json.JSONObject
 
 /**
  * নগদ (Nagad) ডেডিকেটেড QR ডিকোডার ও স্ক্যানার।
- * দায়িত্ব:
- *  - নগদ উদ্যোক্তা/এজেন্ট (Agent) এবং নগদ মার্চেন্ট (Merchant) QR কোড নির্ভুলভাবে ডিকোড করা
- *  - প্রকৃত ব্যবসায়িক/স্টোরের নাম (`storeName`), মালিকের নাম (`ownerName`) এবং লোকেশন (`storeLocation`) নির্ভুলভাবে সেট করা
- *  - নগদ এনক্রিপ্টেড পার্সোনাল QR কোড শনাক্ত করে নিরাপদভাবে প্রত্যাখ্যান করা
  */
 class NagadQrScannerFeature(
     activity: Activity,
@@ -84,7 +80,6 @@ class NagadQrScannerFeature(
         var amount = ""
         var isNagadConfirmed = lower.contains("nagad") || lower.contains("uddokta")
 
-        // ১. EMVCo / Bangla QR (`000201...`) ডিকোডিং
         if (trimmed.startsWith("000201")) {
             val rootTags = QrScannerFeature.parseEmvTags(trimmed)
             val tag59Val = (rootTags["59"] ?: "").trim()
@@ -110,7 +105,6 @@ class NagadQrScannerFeature(
                     isNagadConfirmed = true
                 }
 
-                // মোবাইল নম্বর সংগ্রহ
                 for (subKey in listOf("01", "02", "03", "04")) {
                     val valStr = subTags[subKey] ?: continue
                     val mobile = extractNagadMobile(valStr)
@@ -132,7 +126,6 @@ class NagadQrScannerFeature(
                 }
             }
 
-            // Tag 62 (Additional Data Field Template) থেকে স্টোরের নাম ও ঠিকানা সংগ্রহ
             if (rootTags.containsKey("62")) {
                 val addRaw = rootTags["62"] ?: ""
                 val addTags = QrScannerFeature.parseEmvTags(addRaw)
@@ -143,7 +136,6 @@ class NagadQrScannerFeature(
                     )
                 }
 
-                // Tag 62 সাব-ট্যাগ 03 বা 07/08-এ সাধারণত স্টোর/ব্যবসার নাম থাকে
                 for (storeKey in listOf("03", "07", "08")) {
                     val candidateStore = cleanFieldValue(addTags[storeKey] ?: "")
                     if (candidateStore.isNotEmpty() &&
@@ -155,7 +147,6 @@ class NagadQrScannerFeature(
                     }
                 }
 
-                // Tag 62 সাব-ট্যাগ 50 (বা 04/09)-এ লোকেশন/ঠিকানা থাকলে
                 val rawAddr = cleanFieldValue(addTags["50"] ?: addTags["04"] ?: addTags["09"] ?: "")
                 storeLocation = buildNagadLocation(rawAddr, tag60City)
             }
@@ -164,9 +155,6 @@ class NagadQrScannerFeature(
                 storeLocation = cleanFieldValue(tag60City)
             }
 
-            // Nagad EMVCo QR-এ Tag 59 সাধারণত মালিক/অ্যাকাউন্ট হোল্ডারের নাম (যেমন: MOZAMMEL HOQUE),
-            // আর Tag 62(03)-এ স্টোরের নাম (যেমন: MAMA VAGINA TELECOM) থাকে।
-            // যদি Tag 62-এ স্টোর না থাকে কিন্তু Tag 59-এ স্পষ্টভাবে দোকান/প্রতিষ্ঠানের নাম থাকে, তবে সেটি storeName হবে।
             val cleaned59 = cleanFieldValue(tag59Val)
             if (cleaned59.isNotEmpty()) {
                 if (storeName.isNotEmpty()) {
@@ -197,9 +185,7 @@ class NagadQrScannerFeature(
                     else -> "merchant"
                 }
             }
-        }
-        // ২. নগদ JSON ফরম্যাট ডিকোডিং
-        else if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
+        } else if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
             try {
                 val obj = JSONObject(trimmed)
                 val prov = obj.optString("provider", "").lowercase()
@@ -216,7 +202,9 @@ class NagadQrScannerFeature(
                         obj.optString("ownerName", obj.optString("accountName", obj.optString("name", "")))
                     )
                     val city = cleanFieldValue(obj.optString("city", obj.optString("district", "")))
-                    val loc = cleanFieldValue(obj.optString("storeLocation", obj.optString("location", obj.optString("area", obj.optString("address", "")))))
+                    val loc = cleanFieldValue(
+                        obj.optString("storeLocation", obj.optString("location", obj.optString("area", obj.optString("address", ""))))
+                    )
                     storeLocation = buildNagadLocation(loc, city)
                     mcc = obj.optString("mcc", "").trim()
                     amount = obj.optString("amount", "").trim()
@@ -228,10 +216,9 @@ class NagadQrScannerFeature(
                         else -> "unknown"
                     }
                 }
-            } catch (_: Exception) {}
-        }
-        // ৩. নগদ URL / Deep-link ডিকোডিং
-        else if (lower.startsWith("http://") || lower.startsWith("https://") || lower.startsWith("nagad://")) {
+            } catch (_: Exception) {
+            }
+        } else if (lower.startsWith("http://") || lower.startsWith("https://") || lower.startsWith("nagad://")) {
             if (isNagadConfirmed) {
                 try {
                     val uri = Uri.parse(trimmed)
@@ -258,9 +245,7 @@ class NagadQrScannerFeature(
                     accountNumber = extractNagadMobile(trimmed)
                 }
             }
-        }
-        // ৪. নগদ প্রিফিক্স স্ট্রিং
-        else if (isNagadConfirmed) {
+        } else if (isNagadConfirmed) {
             accountNumber = extractNagadMobile(trimmed)
             accountRole = when {
                 lower.contains("agent") || lower.contains("uddokta") -> "agent"
@@ -281,7 +266,6 @@ class NagadQrScannerFeature(
             )
         }
 
-        // ৫. মোড অনুযায়ী এজেন্ট বনাম মার্চেন্ট যাচাই
         if (expectedMode == "cash_out" || context == "mfs_agent") {
             if (accountRole == "merchant") {
                 return QrDecodeResult(
