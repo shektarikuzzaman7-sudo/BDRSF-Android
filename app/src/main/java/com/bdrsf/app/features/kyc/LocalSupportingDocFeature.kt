@@ -21,11 +21,7 @@ import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
 /**
- * BDRSF ধাপ ৪ লোকাল ডকুমেন্ট প্রসেসর:
- * - বিদ্যুৎ বিল (UTILITY_BILL)
- * - ব্যাংক স্টেটমেন্ট (BANK_STATEMENT)
- * - TIN সার্টিফিকেট (TIN_CERTIFICATE)
- * - ভ্যাট/BIN সার্টিফিকেট (BIN_VAT_CERTIFICATE)
+ * BDRSF ধাপ ৪ লোকাল ডকুমেন্ট প্রসেসর।
  */
 class LocalSupportingDocFeature(
     private val activity: Activity,
@@ -48,8 +44,10 @@ class LocalSupportingDocFeature(
     @Volatile
     private var destroyed = false
 
+    private fun isActivityAlive(): Boolean = !destroyed && !activity.isFinishing && !activity.isDestroyed
+
     fun openGalleryPicker(docType: String, callback: String?) {
-        if (destroyed) return
+        if (!isActivityAlive()) return
         pendingDocType = docType.uppercase(Locale.ROOT).ifBlank { "UTILITY_BILL" }
         pendingCallback = callback
         val intent = Intent(Intent.ACTION_PICK, MediaStore.Images.Media.EXTERNAL_CONTENT_URI).apply {
@@ -70,7 +68,7 @@ class LocalSupportingDocFeature(
         val callback = pendingCallback
         pendingCallback = null
 
-        if (destroyed) return true
+        if (!isActivityAlive()) return true
         if (resultCode != Activity.RESULT_OK) {
             bridge.sendResponseToWeb(
                 BridgeResponse(Actions.START_KYC, Status.CANCELLED, message = "Local doc cancelled"),
@@ -94,10 +92,17 @@ class LocalSupportingDocFeature(
     }
 
     fun processLocalDocumentFile(file: File, docType: String, callback: String?) {
-        if (destroyed) return
+        if (!isActivityAlive()) {
+            try {
+                if (file.exists()) file.delete()
+            } catch (_: Exception) {
+            }
+            return
+        }
         bgExecutor.execute {
             var bitmap: Bitmap? = null
             try {
+                if (!isActivityAlive()) return@execute
                 KycImageUtils.fixExifOrientationInPlace(file)
                 bitmap = KycImageUtils.decodeSampledBitmap(file, 1600)
                 if (bitmap == null || bitmap.isRecycled) {
@@ -150,7 +155,7 @@ class LocalSupportingDocFeature(
                 }
 
                 activity.runOnUiThread {
-                    if (destroyed) return@runOnUiThread
+                    if (!isActivityAlive()) return@runOnUiThread
                     Toast.makeText(activity, "✔ লোকাল ডকুমেন্ট যাচাই সম্পন্ন", Toast.LENGTH_SHORT).show()
                     webView.evaluateJavascript(
                         "if(window.onGenericOcrCompleted) { window.onGenericOcrCompleted(${JSONObject.quote(result.toString())}); }",
@@ -174,9 +179,9 @@ class LocalSupportingDocFeature(
     }
 
     private fun notifyError(message: String, callback: String?) {
-        if (destroyed) return
+        if (!isActivityAlive()) return
         activity.runOnUiThread {
-            if (destroyed) return@runOnUiThread
+            if (!isActivityAlive()) return@runOnUiThread
             Toast.makeText(activity, message, Toast.LENGTH_LONG).show()
             webView.evaluateJavascript(
                 "if(window.onDocumentValidationFailed) { window.onDocumentValidationFailed('local_doc', ${JSONObject.quote(message)}); }",
