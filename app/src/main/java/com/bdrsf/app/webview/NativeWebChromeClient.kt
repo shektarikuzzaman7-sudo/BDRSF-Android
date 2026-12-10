@@ -7,7 +7,6 @@ import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
-import android.os.Build
 import android.provider.MediaStore
 import android.util.Log
 import android.view.View
@@ -44,13 +43,21 @@ class NativeWebChromeClient(
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
     private var cameraPhotoPath: String? = null
 
+    private fun isActivityAlive(): Boolean = !activity.isFinishing && !activity.isDestroyed
+
+    private fun clearPendingChooserState() {
+        filePathCallback = null
+        cameraPhotoPath = null
+    }
+
     override fun onProgressChanged(view: WebView?, newProgress: Int) {
         super.onProgressChanged(view, newProgress)
+        if (!isActivityAlive()) return
 
         progressBar?.let {
             if (newProgress < 100) {
                 it.visibility = View.VISIBLE
-                it.progress = newProgress
+                it.progress = newProgress.coerceIn(0, 100)
             } else {
                 it.visibility = View.GONE
             }
@@ -61,12 +68,39 @@ class NativeWebChromeClient(
 
     override fun onPermissionRequest(request: PermissionRequest?) {
         if (request == null) return
-        activity.runOnUiThread {
+        if (!isActivityAlive()) {
             try {
-                // ওয়েবপেজের জন্য ক্যামেরা ও মাইক্রোফোন পারমিশন গ্রান্ট
-                request.grant(request.resources)
+                request.deny()
+            } catch (_: Exception) {
+            }
+            return
+        }
+
+        activity.runOnUiThread {
+            if (!isActivityAlive()) {
+                try {
+                    request.deny()
+                } catch (_: Exception) {
+                }
+                return@runOnUiThread
+            }
+            try {
+                val allowedResources = request.resources.filter { res ->
+                    res == PermissionRequest.RESOURCE_VIDEO_CAPTURE ||
+                        res == PermissionRequest.RESOURCE_AUDIO_CAPTURE
+                }.toTypedArray()
+
+                if (allowedResources.isNotEmpty()) {
+                    request.grant(allowedResources)
+                } else {
+                    request.deny()
+                }
             } catch (e: Exception) {
-                Log.e(TAG, "Failed to grant web permissions", e)
+                Log.e(TAG, "Failed to handle web permissions", e)
+                try {
+                    request.deny()
+                } catch (_: Exception) {
+                }
             }
         }
     }
@@ -75,10 +109,18 @@ class NativeWebChromeClient(
         origin: String?,
         callback: GeolocationPermissions.Callback?
     ) {
+        if (!isActivityAlive()) {
+            callback?.invoke(origin, false, false)
+            return
+        }
         val hasPermission = ContextCompat.checkSelfPermission(
             activity,
             Manifest.permission.ACCESS_FINE_LOCATION
-        ) == PackageManager.PERMISSION_GRANTED
+        ) == PackageManager.PERMISSION_GRANTED ||
+            ContextCompat.checkSelfPermission(
+                activity,
+                Manifest.permission.ACCESS_COARSE_LOCATION
+            ) == PackageManager.PERMISSION_GRANTED
 
         callback?.invoke(origin, hasPermission, false)
     }
@@ -88,8 +130,14 @@ class NativeWebChromeClient(
         filePathCallback: ValueCallback<Array<Uri>>?,
         fileChooserParams: FileChooserParams?
     ): Boolean {
+        if (!isActivityAlive()) {
+            filePathCallback?.onReceiveValue(null)
+            return false
+        }
+
         // পূর্বের কোনো পেন্ডিং কলব্যাক থাকলে তা বাতিল নিশ্চিত করা
         this.filePathCallback?.onReceiveValue(null)
+        clearPendingChooserState()
         this.filePathCallback = filePathCallback
 
         val intentList = mutableListOf<Intent>()
@@ -105,15 +153,22 @@ class NativeWebChromeClient(
             }
 
             if (photoFile != null) {
-                cameraPhotoPath = photoFile.absolutePath
-                val photoUri: Uri = FileProvider.getUriForFile(
-                    activity,
-                    "${activity.packageName}.fileprovider",
-                    photoFile
-                )
-                takePictureIntent.putExtra(MediaStore.EXTRA_OUTPUT, photoUri)
-                takePictureIntent.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                intentList.add(takePictureIntent)
+                try {
+                    cameraPhotoPath = photoFile.absolutePath
+                    val photoUri: Uri = FileProvider.getUriForFile(
+                        activity,
+                        "${activity.packageName}.fileprovider",
+                        photoFile
+                    )
+                    takePictureIntent.putExtra(MediaStore.EXTRA_OUTPUT, photoUri)
+                    takePictureIntent.addFlags(
+                        Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    )
+                    intentList.add(takePictureIntent)
+                } catch (ex: Exception) {
+                    Log.e(TAG, "Failed to prepare FileProvider URI for camera", ex)
+                    cameraPhotoPath = null
+                }
             }
         }
 
@@ -133,16 +188,18 @@ class NativeWebChromeClient(
         }
 
         return try {
+            @Suppress("DEPRECATION")
             activity.startActivityForResult(chooserIntent, FILE_CHOOSER_REQUEST_CODE)
             true
         } catch (e: ActivityNotFoundException) {
             this.filePathCallback?.onReceiveValue(null)
-            this.filePathCallback = null
+            clearPendingChooserState()
             Toast.makeText(activity, "ফাইল ম্যানেজার ওপেন করা সম্ভব হয়নি", Toast.LENGTH_SHORT).show()
             false
         } catch (e: Exception) {
+            Log.e(TAG, "Failed to launch file chooser", e)
             this.filePathCallback?.onReceiveValue(null)
-            this.filePathCallback = null
+            clearPendingChooserState()
             false
         }
     }
@@ -153,47 +210,64 @@ class NativeWebChromeClient(
     fun handleFileChooserResult(requestCode: Int, resultCode: Int, data: Intent?) {
         if (requestCode != FILE_CHOOSER_REQUEST_CODE) return
 
-        if (filePathCallback == null) return
+        val callback = filePathCallback ?: run {
+            clearPendingChooserState()
+            return
+        }
 
         var results: Array<Uri>? = null
 
-        if (resultCode == Activity.RESULT_OK) {
+        if (resultCode == Activity.RESULT_OK && isActivityAlive()) {
             // ১. ক্যামেরা থেকে ছবি এসেছে কি না চেক
             val photoPath = cameraPhotoPath
-            if (photoPath != null) {
+            if (!photoPath.isNullOrBlank()) {
                 val file = File(photoPath)
                 if (file.exists() && file.length() > 0) {
-                    results = arrayOf(Uri.fromFile(file))
+                    try {
+                        val contentUri = FileProvider.getUriForFile(
+                            activity,
+                            "${activity.packageName}.fileprovider",
+                            file
+                        )
+                        results = arrayOf(contentUri)
+                    } catch (e: Exception) {
+                        Log.e(TAG, "Failed to build FileProvider URI from captured file", e)
+                    }
                 }
             }
 
             // ২. গ্যালারি বা ফাইল থেকে ডাটা এসেছে কি না চেক
             if (results == null && data != null) {
-                val dataString = data.dataString
                 val clipData = data.clipData
-
-                if (clipData != null) {
-                    val count = clipData.itemCount
-                    val uriList = ArrayList<Uri>()
-                    for (i in 0 until count) {
-                        uriList.add(clipData.getItemAt(i).uri)
+                if (clipData != null && clipData.itemCount > 0) {
+                    val uriList = ArrayList<Uri>(clipData.itemCount)
+                    for (i in 0 until clipData.itemCount) {
+                        clipData.getItemAt(i)?.uri?.let { uriList.add(it) }
                     }
-                    results = uriList.toTypedArray()
-                } else if (dataString != null) {
-                    results = arrayOf(Uri.parse(dataString))
+                    if (uriList.isNotEmpty()) {
+                        results = uriList.toTypedArray()
+                    }
+                } else {
+                    val singleUri = data.data ?: data.dataString?.let { Uri.parse(it) }
+                    if (singleUri != null) {
+                        results = arrayOf(singleUri)
+                    }
                 }
             }
         }
 
-        // রেজাল্ট ওয়েবভিউতে পাঠিয়ে কলব্যাক মুক্ত করা
-        filePathCallback?.onReceiveValue(results)
-        filePathCallback = null
-        cameraPhotoPath = null
+        try {
+            callback.onReceiveValue(results)
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to deliver file chooser result", e)
+        } finally {
+            clearPendingChooserState()
+        }
     }
 
     @Throws(IOException::class)
     private fun createImageFile(): File {
-        val timeStamp: String = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.getDefault()).format(Date())
+        val timeStamp: String = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
         val storageDir: File = activity.cacheDir
         return File.createTempFile(
             "UPLOAD_${timeStamp}_",
