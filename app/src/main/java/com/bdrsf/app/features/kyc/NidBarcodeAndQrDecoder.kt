@@ -26,17 +26,14 @@ import java.util.EnumMap
 import java.util.Locale
 
 /**
- * BDRSF NID ব্যাক পার্ট ডিকোডার (পুরাতন ল্যামিনেটেড, স্মার্ট NID ও ডিজিটাল/অনলাইন NID):
- * - PDF417 XML (<pin>, <name>, <DOB>, <ds>), স্মার্ট কার্ডের 3-লাইন MRZ (I<BGD...) এবং QR কোড ডিকোড করে।
- * - ল্যামিনেশন গ্লেয়ারের কারণে বারকোড আংশিক অস্পষ্ট হলে বাংলা-যুক্ত পুরাতন ব্যাক পার্টকে ব্লক না করে
- *   চূড়ান্ত ফরেনসিক ক্রস-চেকের জন্য Gemini AI (OcrForensicEngine)-এ পাঠায়।
+ * BDRSF NID ব্যাক পার্ট ডিকোডার।
  */
 class NidBarcodeAndQrDecoder {
 
     data class NidBackDecodedResult(
         val success: Boolean,
         val errorReason: String,
-        val cardVariant: String,          // LEGACY_PDF417_XML | SMART_NID_MRZ_PDF417 | DIGITAL_NID_QR | LAMINATED_BACK_OCR
+        val cardVariant: String,
         val hasDecodedBarcodeOrMrz: Boolean,
         val rawBarcodeValue: String,
         val nidNumber: String,
@@ -79,6 +76,24 @@ class NidBarcodeAndQrDecoder {
     }
 
     fun decodeFullNidBack(bitmap: Bitmap): NidBackDecodedResult {
+        if (bitmap.isRecycled) {
+            return NidBackDecodedResult(
+                success = false,
+                errorReason = "এনআইডি ব্যাক পার্টের ছবি বৈধ নয়।",
+                cardVariant = "INVALID_IMAGE",
+                hasDecodedBarcodeOrMrz = false,
+                rawBarcodeValue = "",
+                nidNumber = "",
+                holderNameEn = "",
+                dob = "",
+                bloodGroup = "",
+                issueDate = "",
+                qrEnglishData = "",
+                backEnglishText = "",
+                fullBackJson = JSONObject()
+            )
+        }
+
         val textRecognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
         val backRawText = try {
             Tasks.await(textRecognizer.process(InputImage.fromBitmap(bitmap, 0))).text.orEmpty().trim()
@@ -93,7 +108,6 @@ class NidBarcodeAndQrDecoder {
 
         val upperText = backRawText.uppercase(Locale.ROOT)
 
-        // ১. ভুল করে ফ্রন্ট পার্ট বা পাসপোর্ট দিলে আটকে দেওয়া
         val looksLikeFrontCard = (upperText.contains("FATHER") || upperText.contains("MOTHER") ||
             upperText.contains("NID NO") || upperText.contains("ID NO")) &&
             !upperText.contains("BLOOD GROUP") && !upperText.contains("ISSUE DATE") && !upperText.contains("BGD")
@@ -134,7 +148,6 @@ class NidBarcodeAndQrDecoder {
             )
         }
 
-        // ২. যদি কোনো সেলফি বা মানুষের বড় মুখমণ্ডল দেওয়া হয় তবে আটকে দেওয়া
         if (containsLargeSelfieFace(bitmap)) {
             return NidBackDecodedResult(
                 success = false,
@@ -153,27 +166,21 @@ class NidBarcodeAndQrDecoder {
             )
         }
 
-        // ৩. PDF417 / QR কোড স্ক্যান (পুরাতন ল্যামিনেটেড ও স্মার্ট কার্ড উভয় জোনে)
         val rawBarcode = scanPdf417AndQrAcrossZones(bitmap)
 
-        // ৪. পুরাতন ল্যামিনেটেড NID ও অনলাইন e-NID XML (<pin>...</pin><name>...</name><DOB>...</DOB>)
         if (rawBarcode.contains("<pin>", ignoreCase = true) || rawBarcode.contains("<name>", ignoreCase = true)) {
             return parseLegacyXmlPdf417(rawBarcode, backRawText)
         }
 
-        // ৫. স্মার্ট NID / ডিজিটাল NID-এর MRZ (I<BGD...) ও PDF417/QR
         val smartMrz = parseSmartOrDigitalMrz(rawBarcode, backRawText)
         if (smartMrz != null) {
             return smartMrz
         }
 
-        // ৬. অন্যান্য QR / Key-Value বারকোড
         if (rawBarcode.isNotBlank()) {
             return parseGenericBarcodePayload(rawBarcode, backRawText)
         }
 
-        // ৭. পুরাতন ল্যামিনেটেড কার্ডের ব্যাক পার্টে সব লেখা বাংলায় থাকে এবং প্লাস্টিক গ্লেয়ারে
-        // বারকোড আংশিক অস্পষ্ট হতে পারে — তাই আসল ব্যাক পার্ট হিসেবে গ্রহণ করে Step 3-এ Gemini AI দ্বারা ভেরিফাই করা হবে
         val blood = extractBloodGroup(backRawText)
         val issue = extractIssueDate(backRawText)
         val fallbackCode = "NID-BACK-LAMINATED-" + (issue.ifBlank { blood.ifBlank { "OK" } })
