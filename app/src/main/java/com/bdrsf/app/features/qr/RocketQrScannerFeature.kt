@@ -10,7 +10,6 @@ import org.json.JSONObject
 
 /**
  * রকেট (Rocket / DBBL) সম্পূর্ণ স্বাধীন ডিকোডার ও স্ক্যানার।
- * রকেটের ১২ ডিজিট (চেক ডিজিটসহ) ও ১১ ডিজিট এজেন্ট/মার্চেন্ট QR কোড নিজস্ব নিয়মে ডিকোড করে।
  */
 class RocketQrScannerFeature(
     activity: Activity,
@@ -189,7 +188,8 @@ class RocketQrScannerFeature(
                         else -> "unknown"
                     }
                 }
-            } catch (_: Exception) {}
+            } catch (_: Exception) {
+            }
         } else if (lower.startsWith("http://") || lower.startsWith("https://") || lower.startsWith("rocket://")) {
             if (isRocketConfirmed) {
                 try {
