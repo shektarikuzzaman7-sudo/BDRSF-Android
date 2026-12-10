@@ -18,10 +18,7 @@ import kotlin.math.max
 import kotlin.math.min
 
 /**
- * BDRSF KYC ইমেজ প্রসেসিং ইউটিলিটি:
- * - EXIF ওরিয়েন্টেশন ফিক্স করে মূল ডকুমেন্টের রেশিও অক্ষত রাখে।
- * - মূল ডকুমেন্ট পরিবর্তন না করে Google ML Kit Accurate Face Detector দিয়ে
- *   ডকুমেন্টে থাকা মুখমণ্ডলের আলাদা কপি (Portrait Copy) কেটে নেয়।
+ * BDRSF KYC ইমেজ প্রসেসিং ইউটিলিটি।
  */
 object KycImageUtils {
 
@@ -94,6 +91,7 @@ object KycImageUtils {
     }
 
     fun encodeBitmapToDataUri(bitmap: Bitmap, quality: Int = 88): String {
+        if (bitmap.isRecycled) return ""
         return try {
             ByteArrayOutputStream().use { stream ->
                 val ok = bitmap.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(50, 98), stream)
@@ -106,15 +104,11 @@ object KycImageUtils {
     }
 
     fun rotateBitmap(source: Bitmap, degrees: Float): Bitmap {
-        if (degrees % 360f == 0f) return source
+        if (degrees % 360f == 0f || source.isRecycled) return source
         val matrix = Matrix().apply { postRotate(degrees) }
         return Bitmap.createBitmap(source, 0, 0, source.width, source.height, matrix, true)
     }
 
-    /**
-     * মূল ডকুমেন্ট ইমেজ (NID বা Passport) অপরিবর্তিত রেখে ডকুমেন্টে থাকা ছবির
-     * একটি পরিষ্কার পোর্ট্রেট কপি (Base64 Data URI) তৈরি করে।
-     */
     fun cropStandalonePortraitCopy(documentBitmap: Bitmap): String {
         if (documentBitmap.isRecycled) return ""
         val options = FaceDetectorOptions.Builder()
@@ -129,7 +123,6 @@ object KycImageUtils {
             val faces = Tasks.await(detector.process(InputImage.fromBitmap(documentBitmap, 0)))
             if (faces.isNullOrEmpty()) return ""
 
-            // ডকুমেন্টের সবচেয়ে বড়/স্পষ্ট মুখমণ্ডল নির্বাচন
             val primaryFace = faces.maxByOrNull { it.boundingBox.width() * it.boundingBox.height() }
                 ?: return ""
 
