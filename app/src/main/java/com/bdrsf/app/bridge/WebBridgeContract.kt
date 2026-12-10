@@ -14,6 +14,12 @@ object WebBridgeContract {
         const val PICK_GALLERY_QR = "PICK_GALLERY_QR"
         const val START_KYC = "START_KYC"
         const val CLEAR_KYC_CACHE = "CLEAR_KYC_CACHE"
+        const val PICK_KYC_GALLERY = "PICK_KYC_GALLERY"
+        const val PICK_NID_GALLERY = "PICK_NID_GALLERY"
+        const val PICK_PASSPORT_GALLERY = "PICK_PASSPORT_GALLERY"
+        const val START_HD_FACE_CAMERA = "START_HD_FACE_CAMERA"
+        const val FACE_VERIFICATION = "FACE_VERIFICATION"
+        const val SCAN_SCREENSHOT_OCR = "SCAN_SCREENSHOT_OCR"
         const val SHOW_TOAST = "SHOW_TOAST"
         const val DOWNLOAD_FILE = "DOWNLOAD_FILE"
         const val SHARE_CONTENT = "SHARE_CONTENT"
@@ -51,22 +57,28 @@ object WebBridgeContract {
     }
 
     fun escapeJsString(text: String): String {
-        return text.replace("\\", "\\\\")
+        return text
+            .replace("\\", "\\\\")
             .replace("'", "\\'")
             .replace("\"", "\\\"")
             .replace("\n", "\\n")
             .replace("\r", "\\r")
+            .replace("\t", "\\t")
+            .replace("\u2028", "\\u2028")
+            .replace("\u2029", "\\u2029")
+            .replace("<", "\\u003C")
     }
 
     /**
      * স্ট্যান্ডার্ড ব্রিজ রেসপন্স স্ক্রিপ্ট বিল্ডার
      */
     fun buildCallbackScript(callbackName: String, response: BridgeResponse): String {
+        val safeCb = escapeJsString(callbackName.trim())
         val safeJson = escapeJsString(response.toJsonString())
         return """
             (function() {
                 try {
-                    var cbName = '${escapeJsString(callbackName)}';
+                    var cbName = '$safeCb';
                     var payload = JSON.parse('$safeJson');
                     if (cbName && typeof window[cbName] === 'function') {
                         window[cbName](payload);
@@ -103,21 +115,25 @@ object WebBridgeContract {
      */
     fun buildQrSuccessScripts(callbackName: String?, scannedContent: String): String {
         val safeText = escapeJsString(scannedContent)
-        val customCb = callbackName?.trim() ?: ""
+        val customCb = escapeJsString(callbackName?.trim().orEmpty())
         return """
             (function() {
                 try {
                     var text = '$safeText';
-                    if (typeof window.onNativeQrScanned === 'function') {
-                        window.onNativeQrScanned(text);
-                    } else if (typeof window.onQrScanned === 'function') {
-                        window.onQrScanned(text);
-                    } else if (typeof window.processScannedData === 'function') {
-                        window.processScannedData(text);
-                    }
-                    var custom = '${escapeJsString(customCb)}';
-                    if (custom && custom !== 'processScannedData' && typeof window[custom] === 'function') {
+                    var custom = '$customCb';
+                    var handledByCustom = false;
+                    if (custom && typeof window[custom] === 'function') {
                         window[custom](text);
+                        handledByCustom = true;
+                    }
+                    if (!handledByCustom) {
+                        if (typeof window.onNativeQrScanned === 'function') {
+                            window.onNativeQrScanned(text);
+                        } else if (typeof window.onQrScanned === 'function') {
+                            window.onQrScanned(text);
+                        } else if (typeof window.processScannedData === 'function') {
+                            window.processScannedData(text);
+                        }
                     }
                 } catch(e) {
                     console.error('[QR Success Dispatch Error]', e);
@@ -131,21 +147,25 @@ object WebBridgeContract {
      */
     fun buildQrErrorScripts(errorCallbackName: String?, errorMessage: String): String {
         val safeErr = escapeJsString(errorMessage)
-        val customCb = errorCallbackName?.trim() ?: ""
+        val customCb = escapeJsString(errorCallbackName?.trim().orEmpty())
         return """
             (function() {
                 try {
                     var err = '$safeErr';
-                    if (typeof window.onNativeQrScanFailed === 'function') {
-                        window.onNativeQrScanFailed(err);
-                    } else if (typeof window.onQrScanFailed === 'function') {
-                        window.onQrScanFailed(err);
-                    } else if (typeof window.onScanFailed === 'function') {
-                        window.onScanFailed(err);
-                    }
-                    var custom = '${escapeJsString(customCb)}';
-                    if (custom && custom !== 'onScanFailed' && typeof window[custom] === 'function') {
+                    var custom = '$customCb';
+                    var handledByCustom = false;
+                    if (custom && typeof window[custom] === 'function') {
                         window[custom](err);
+                        handledByCustom = true;
+                    }
+                    if (!handledByCustom) {
+                        if (typeof window.onNativeQrScanFailed === 'function') {
+                            window.onNativeQrScanFailed(err);
+                        } else if (typeof window.onQrScanFailed === 'function') {
+                            window.onQrScanFailed(err);
+                        } else if (typeof window.onScanFailed === 'function') {
+                            window.onScanFailed(err);
+                        }
                     }
                 } catch(e) {
                     console.error('[QR Error Dispatch Error]', e);
