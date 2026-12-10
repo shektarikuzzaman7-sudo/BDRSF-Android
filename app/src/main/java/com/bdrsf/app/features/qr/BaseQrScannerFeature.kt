@@ -59,12 +59,6 @@ import kotlin.math.max
 
 /**
  * BDRSF-Android পিওর হার্ডওয়্যার ও ML Kit / ZXing স্ক্যানিং ইঞ্জিন।
- * দায়িত্ব:
- *  - CameraX লাইভ প্রিভিউ ও ইমেজ অ্যানালাইসিস পাইপলাইন পরিচালনা
- *  - Google ML Kit ও ZXing ডুয়াল-ইঞ্জিন বারকোড/কিউআর ডিকোডিং
- *  - গ্যালারি ইমেজ EXIF রোটেশন ও মেমোরি-সেফ স্কেলিং
- *  - ডাইনামিক প্রোভাইডার কালার ও গাইড টেক্সটসহ HUD ওভারলে রেন্ডারিং
- *  - জিরো মেমোরি লিক নিশ্চিতকরণ
  */
 abstract class BaseQrScannerFeature(
     protected val activity: Activity,
@@ -98,6 +92,8 @@ abstract class BaseQrScannerFeature(
     @Volatile
     var isScanningActive: Boolean = false
         private set
+
+    private fun isActivityAlive(): Boolean = !activity.isFinishing && !activity.isDestroyed
 
     private val mlKitScanner: BarcodeScanner by lazy {
         val options = BarcodeScannerOptions.Builder()
@@ -156,6 +152,7 @@ abstract class BaseQrScannerFeature(
     }
 
     fun startScanner(payload: JSONObject, callback: String?) {
+        if (!isActivityAlive()) return
         if (!hasCameraPermission()) {
             ActivityCompat.requestPermissions(activity, arrayOf(Manifest.permission.CAMERA), 1001)
             return
@@ -164,6 +161,7 @@ abstract class BaseQrScannerFeature(
         if (isScanningActive) return
 
         activity.runOnUiThread {
+            if (!isActivityAlive()) return@runOnUiThread
             isScanningActive = true
             isProcessingResult.set(false)
             lastZxingFallbackTime = 0L
@@ -247,8 +245,10 @@ abstract class BaseQrScannerFeature(
     }
 
     private fun bindCameraProvider() {
+        if (!isActivityAlive()) return
         val cameraProviderFuture = ProcessCameraProvider.getInstance(activity)
         cameraProviderFuture.addListener({
+            if (!isActivityAlive() || !isScanningActive) return@addListener
             try {
                 cameraProvider = cameraProviderFuture.get()
                 setupCameraUseCases()
@@ -273,7 +273,7 @@ abstract class BaseQrScannerFeature(
             .build()
 
         imageAnalysis.setAnalyzer(cameraExecutor) { imageProxy ->
-            if (!isScanningActive || isProcessingResult.get()) {
+            if (!isScanningActive || isProcessingResult.get() || !isActivityAlive()) {
                 imageProxy.close()
                 return@setAnalyzer
             }
@@ -291,7 +291,7 @@ abstract class BaseQrScannerFeature(
                     val matchedBarcode = barcodes.firstOrNull { !it.rawValue.isNullOrBlank() }
                     if (matchedBarcode != null) {
                         if (isProcessingResult.compareAndSet(false, true)) {
-                            handleScanSuccess(matchedBarcode.rawValue ?: "")
+                            handleScanSuccess(matchedBarcode.rawValue.orEmpty())
                         }
                     } else if (!isProcessingResult.get()) {
                         val now = SystemClock.elapsedRealtime()
@@ -309,7 +309,12 @@ abstract class BaseQrScannerFeature(
 
         try {
             provider.unbindAll()
-            camera = provider.bindToLifecycle(lifecycleOwner, CameraSelector.DEFAULT_BACK_CAMERA, preview, imageAnalysis)
+            camera = provider.bindToLifecycle(
+                lifecycleOwner,
+                CameraSelector.DEFAULT_BACK_CAMERA,
+                preview,
+                imageAnalysis
+            )
         } catch (e: Exception) {
             Log.e("BaseQrScannerFeature", "bindToLifecycle failed", e)
             stopScanner(isCancelled = true)
@@ -321,13 +326,16 @@ abstract class BaseQrScannerFeature(
             val plane = imageProxy.planes[0]
             val buffer = plane.buffer
             val remaining = buffer.remaining()
-            val requiredSize = plane.rowStride * imageProxy.height
-            val data = ByteArray(maxOf(remaining, requiredSize))
-            buffer.get(data, 0, remaining)
+            if (remaining <= 0) return null
+
+            val stride = plane.rowStride.coerceAtLeast(imageProxy.width)
+            val data = ByteArray(maxOf(remaining, stride * imageProxy.height))
+            val copyLen = minOf(remaining, data.size)
+            buffer.get(data, 0, copyLen)
 
             val source = PlanarYUVLuminanceSource(
                 data,
-                plane.rowStride,
+                stride,
                 imageProxy.height,
                 0,
                 0,
@@ -360,7 +368,9 @@ abstract class BaseQrScannerFeature(
         val ctx = activeContext
         activity.runOnUiThread {
             stopScanner(isCancelled = false)
-            dispatchDecodedResult(rawContent, cb, errCb, expectedMode, ctx)
+            if (isActivityAlive()) {
+                dispatchDecodedResult(rawContent, cb, errCb, expectedMode, ctx)
+            }
         }
     }
 
@@ -381,8 +391,11 @@ abstract class BaseQrScannerFeature(
 
     fun handleGalleryResult(resultCode: Int, data: Intent?, callback: String?) {
         val cb = if (!callback.isNullOrBlank()) callback else (activeCallback ?: "processScannedData")
+        val errCb = activeErrorCallback ?: "onScanFailed"
+        if (!isActivityAlive()) return
+
         if (resultCode != Activity.RESULT_OK || data?.data == null) {
-            bridge.sendQrErrorToWeb(activeErrorCallback ?: "onScanFailed", "গ্যালারি থেকে কোনো ছবি নির্বাচন করা হয়নি")
+            bridge.sendQrErrorToWeb(errCb, "গ্যালারি থেকে কোনো ছবি নির্বাচন করা হয়নি")
             return
         }
 
@@ -392,10 +405,10 @@ abstract class BaseQrScannerFeature(
             if (bitmap != null) {
                 decodeFromBitmap(bitmap, cb)
             } else {
-                bridge.sendQrErrorToWeb(activeErrorCallback ?: "onScanFailed", "ছবি লোড করা সম্ভব হয়নি")
+                bridge.sendQrErrorToWeb(errCb, "ছবি লোড করা সম্ভব হয়নি")
             }
         } catch (e: Exception) {
-            bridge.sendQrErrorToWeb(activeErrorCallback ?: "onScanFailed", e.localizedMessage ?: "গ্যালারি প্রসেসিং ত্রুটি")
+            bridge.sendQrErrorToWeb(errCb, e.localizedMessage ?: "গ্যালারি প্রসেসিং ত্রুটি")
         }
     }
 
@@ -431,7 +444,8 @@ abstract class BaseQrScannerFeature(
                         else -> 0
                     }
                 }
-            } catch (_: Exception) {}
+            } catch (_: Exception) {
+            }
 
             if (rotation != 0) {
                 val matrix = Matrix().apply { postRotate(rotation.toFloat()) }
@@ -454,7 +468,7 @@ abstract class BaseQrScannerFeature(
             .addOnSuccessListener { barcodes ->
                 val matched = barcodes.firstOrNull { !it.rawValue.isNullOrBlank() }
                 if (matched != null) {
-                    dispatchDecodedResult(matched.rawValue ?: "", cb, errCb, activeExpectedMode, activeContext)
+                    dispatchDecodedResult(matched.rawValue.orEmpty(), cb, errCb, activeExpectedMode, activeContext)
                 } else {
                     val zxingResult = decodeWithZxingFallback(bitmap)
                     if (zxingResult != null) {
@@ -480,6 +494,7 @@ abstract class BaseQrScannerFeature(
         return try {
             val width = bitmap.width
             val height = bitmap.height
+            if (width <= 0 || height <= 0) return null
             val pixels = IntArray(width * height)
             bitmap.getPixels(pixels, 0, width, 0, 0, width, height)
             val source = RGBLuminanceSource(width, height, pixels)
@@ -500,7 +515,8 @@ abstract class BaseQrScannerFeature(
 
         try {
             cameraProvider?.unbindAll()
-        } catch (_: Exception) {}
+        } catch (_: Exception) {
+        }
 
         scannerOverlayLayout?.let {
             rootContainer.removeView(it)
@@ -522,7 +538,8 @@ abstract class BaseQrScannerFeature(
         try {
             mlKitScanner.close()
             cameraExecutor.shutdown()
-        } catch (_: Exception) {}
+        } catch (_: Exception) {
+        }
     }
 
     private fun hasCameraPermission(): Boolean {
