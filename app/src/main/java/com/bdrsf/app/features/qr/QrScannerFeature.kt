@@ -12,9 +12,6 @@ import java.nio.charset.StandardCharsets
 
 /**
  * BDRSF-Android সার্বজনীন QR রাউটার ও কো-অর্ডিনেটর।
- * - প্রোভাইডার (bkash, nagad, rocket, upay, bdrsf) নির্দিষ্ট থাকলে সরাসরি সেই প্রোভাইডার স্ক্যানারে রাউট করে।
- * - প্রোভাইডার সিলেক্ট না থাকলে স্বয়ংক্রিয়ভাবে সব প্রোভাইডার ডিকোডার চালিয়ে সঠিক গেটওয়ে ও রোল শনাক্ত করে।
- * - QR কোড থেকে পাওয়া প্রকৃত নাম (`ownerName`) ও ব্যবসায়িক/স্টোরের নাম (`storeName`) আলাদাভাবে সংরক্ষণ করে (কোনো বানানো নাম বসানো হয় না)।
  */
 class QrScannerFeature(
     activity: Activity,
@@ -30,6 +27,7 @@ class QrScannerFeature(
             while (i + 4 <= clean.length) {
                 val tag = clean.substring(i, i + 2)
                 val len = clean.substring(i + 2, i + 4).toIntOrNull() ?: break
+                if (len < 0) break
                 val start = i + 4
                 val end = start + len
                 if (end > clean.length) break
@@ -39,9 +37,6 @@ class QrScannerFeature(
             return result
         }
 
-        /**
-         * EMVCo QR পেলোডের শেষের Tag 63 (CRC-16/CCITT-FALSE) চেকসাম যাচাই করে।
-         */
         internal fun hasValidEmvCrc(raw: String): Boolean {
             val clean = raw.trim()
             if (clean.length < 8) return false
@@ -71,10 +66,6 @@ class QrScannerFeature(
             return calculatedCrc == expectedCrc
         }
 
-        /**
-         * বাংলাদেশ ব্যাংকের ইন্টারঅপারেবল Bangla QR / NPSB পেলোড শনাক্ত করে।
-         * (EMVCo RID: A000000727 বা Bangla QR / NPSB GUI উপস্থিত থাকলে true রিটার্ন করে)
-         */
         internal fun isBanglaQrPayload(raw: String): Boolean {
             val clean = raw.trim()
             if (!clean.startsWith("000201")) return false
@@ -102,16 +93,9 @@ class QrScannerFeature(
 
         internal fun extractBdMobile(text: String): String {
             val clean = text.replace("+88", "").replace(" ", "").replace("-", "")
-            return Regex("(01[3-9][0-9]{8})").find(clean)?.groupValues?.getOrNull(1) ?: ""
+            return Regex("(01[3-9][0-9]{8})").find(clean)?.groupValues?.getOrNull(1).orEmpty()
         }
 
-        /**
-         * প্রোভাইডার-নিরপেক্ষ স্ট্যান্ডার্ড পেলোড বিল্ডার।
-         * QR কোড থেকে পাওয়া প্রকৃত নামগুলোই কেবল সেট করে:
-         *  - `storeName`: ব্যবসা প্রতিষ্ঠান / মার্চেন্ট / এজেন্ট পয়েন্টের নাম (Tag 59)
-         *  - `ownerName`: অ্যাকাউন্ট মালিক / ব্যক্তির নিজস্ব নাম (যদি QR-এ থাকে)
-         *  - `accountName`: মালিকের নাম থাকলে সেটি, নাহলে স্টোরের নাম
-         */
         internal fun buildStandardPayload(
             provider: String,
             accountNumber: String,
@@ -184,7 +168,8 @@ class QrScannerFeature(
             expectedMode: String,
             context: String
         ): QrDecodeResult {
-            val isStrictMfsContext = (context == "mfs_agent" || context == "mfs_merchant" || expectedMode == "cash_out" || expectedMode == "payment")
+            val isStrictMfsContext =
+                context == "mfs_agent" || context == "mfs_merchant" || expectedMode == "cash_out" || expectedMode == "payment"
 
             if (!isStrictMfsContext) {
                 val walletRes = walletScanner.decodeProviderQr(rawContent, "", "")
