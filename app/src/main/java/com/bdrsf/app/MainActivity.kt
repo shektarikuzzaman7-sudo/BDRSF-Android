@@ -257,7 +257,10 @@ class MainActivity : AppCompatActivity(), AndroidBridge.BridgeActionHandler {
 
     override fun onClearKycCacheRequested(callback: String?) {
         kycOperatingEngine.clearCache()
-        androidBridge.sendResponseToWeb(BridgeResponse(Actions.CLEAR_KYC_CACHE, Status.SUCCESS, "Cache cleared"), callback)
+        androidBridge.sendResponseToWeb(
+            BridgeResponse(Actions.CLEAR_KYC_CACHE, Status.SUCCESS, message = "Cache cleared"),
+            callback
+        )
     }
 
     override fun onDownloadFileRequested(payload: JSONObject, callback: String?) =
