@@ -338,14 +338,20 @@ class MainActivity : AppCompatActivity(), AndroidBridge.BridgeActionHandler {
             Actions.SCAN_SCREENSHOT_OCR -> {
                 val base64Img = payload.optString("image_base64", "")
                 if (base64Img.isNotBlank()) screenshotOcrFeature.scanBase64Image(base64Img, callback)
-                else androidBridge.sendResponseToWeb(BridgeResponse(action, Status.ERROR, "Empty screenshot data"), callback)
+                else androidBridge.sendResponseToWeb(
+                    BridgeResponse(action, Status.ERROR, message = "Empty screenshot data"),
+                    callback
+                )
             }
             Actions.START_HD_FACE_CAMERA, Actions.FACE_VERIFICATION, "START_FACE_LIVENESS" ->
                 kycOperatingEngine.startHdFaceCamera(callback)
             Actions.PICK_KYC_GALLERY, Actions.PICK_NID_GALLERY, Actions.PICK_PASSPORT_GALLERY ->
                 kycOperatingEngine.pickGallery(payload.optString("slot", payload.optString("mode", "nid_front")), callback)
             "SCAN_DOCUMENT_WITH_POLICY" -> kycOperatingEngine.handleStartKyc(payload, callback)
-            else -> androidBridge.sendResponseToWeb(BridgeResponse(action, Status.ERROR, "Unknown action: $action"), callback)
+            else -> androidBridge.sendResponseToWeb(
+                BridgeResponse(action, Status.ERROR, message = "Unknown action: $action"),
+                callback
+            )
         }
     }
 
